@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "project": {
+      "command": "${python}",
+      "args": ["${harness}/mcp_servers/project_server.py", "--root", "${workspace}"],
+      "autoApprove": ["workspace_stats"]
+    }
+  }
+}

@@ -1,0 +1,39 @@
+# Local data: chats, database, session key
+state/
+*.db
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+venv/
+.venv/
+
+# Secrets and local settings
+.env
+.env.*
+.claude/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Backups
+*.zip
+
+# Private working notes, not part of the project
+/docs/research/
+/docs/architectures/
+/docs/ARCHITECTURE.md
+/docs/AUDIT.md
+/docs/BLUEPRINT.md
+/docs/FINAL_ARCHITECTURE_DECISIONS.md
+/docs/PHASE_0_SPEC.md
+/docs/ROADMAP.md
+/docs/STATUS.md
+
+# Old prototypes the app does not use
+/main.py
+/example_tool.py
