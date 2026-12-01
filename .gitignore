@@ -23,6 +23,9 @@ Thumbs.db
 # Backups
 *.zip
 
+# Benchmark output
+evals/results/
+
 # Private working notes, not part of the project
 /docs/research/
 /docs/architectures/

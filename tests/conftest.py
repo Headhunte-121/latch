@@ -3,6 +3,9 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
 
 # Add project root to sys.path
 ROOT = Path(__file__).parent.parent
@@ -11,6 +14,36 @@ sys.path.insert(0, str(ROOT))
 # Tests must never touch state/agent.db. This has to run before any project import.
 _TEST_DB_DIR = tempfile.mkdtemp(prefix="agent_test_db_")
 os.environ["AGENT_DB_PATH"] = str(Path(_TEST_DB_DIR) / "test.db")
+
+
+# Tests must never use the real API keys or provider choice of this computer.
+for _name in [n for n in os.environ if n.endswith("_API_KEY") or n.startswith("LATCH_")]:
+    del os.environ[_name]
+
+
+@pytest.fixture(autouse=True)
+def no_real_web(monkeypatch):
+    """Web pages are never looked up or fetched from the internet."""
+    from core.web import transport
+
+    def refuse(host, port):
+        raise AssertionError(f"a test tried to reach {host}")
+
+    monkeypatch.setattr(transport, "resolve", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_real_providers(monkeypatch):
+    """Cloud clients may only reach the fake provider on this computer."""
+    from core.inference import base
+
+    real_open = base._opener.open
+
+    def local_only(request, *args, **kwargs):
+        assert urlsplit(request.full_url).hostname in ("127.0.0.1", "localhost"), request.full_url
+        return real_open(request, *args, **kwargs)
+
+    monkeypatch.setattr(base._opener, "open", local_only)
 
 
 def pytest_sessionfinish(session, exitstatus):

@@ -10,6 +10,8 @@ from .sandbox import (
     list_workspace_files,
     read_workspace_file,
     search_workspace_files,
+    find_workspace_files,
+    name_filter,
     apply_approved_file_write,
 )
 from .diff import compute_content_hash, generate_diff
@@ -22,6 +24,8 @@ __all__ = [
     "list_workspace_files",
     "read_workspace_file",
     "search_workspace_files",
+    "find_workspace_files",
+    "name_filter",
     "apply_approved_file_write",
     "compute_content_hash",
     "generate_diff",

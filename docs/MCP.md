@@ -46,10 +46,10 @@ Version 2026-07-28 has no handshake. Older servers need `initialize` followed by
 
 ## One request, start to finish
 
-1. The host lists the enabled tools in the system prompt as `<server>__<tool>`.
-2. The model replies with `{"tool": "project__append_note", "args": {...}}`.
+1. The host offers the enabled tools to the model as `<server>__<tool>`.
+2. The model requests `project__append_note` with its arguments.
 3. If the tool is in `autoApprove`, it runs. Otherwise the UI shows an approval card.
-4. The result goes back to the model, which finishes its answer.
+4. The result goes back to the model, which continues its work.
 
 Every call is recorded in the `mcp_calls` table.
 
