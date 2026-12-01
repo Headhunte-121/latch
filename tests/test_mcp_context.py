@@ -173,9 +173,12 @@ def test_api_context_manifest_and_mcp_endpoints(tmp_path):
         assert res_ac.status_code == 200
         assert res_ac.get_json()["autocompact_setting"] == "70"
 
-        # 3. List MCP tools
+        # 3. List MCP tools: the built-in ones are those the model is really offered
         tools = client.get("/api/mcp/tools", headers=headers).get_json()
-        assert tools["total"] == 6  # 4 built-in + 2 from the project server
+        builtin = {t["name"] for t in tools["tools"] if t["builtin"]}
+        assert {"list_files", "edit_file", "delete_file", "rename_file", "update_tasks"} <= builtin
+        assert "propose_edit" not in builtin
+        assert tools["total"] == len(builtin) + 2  # and 2 from the project server
 
         # 4. Toggle an MCP tool off and on; built-ins cannot be toggled
         for action, expected in (("defer", True), ("activate", False)):

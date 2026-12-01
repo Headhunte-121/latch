@@ -18,10 +18,16 @@ from core.storage.models import (
     ContextManifest,
     ExecutionEventModel,
     McpCallModel,
+    PermissionRule,
+    QueuedMessage,
+    ImageAttachment,
     init_db,
 )
 
 __all__ = [
+    "PermissionRule",
+    "QueuedMessage",
+    "ImageAttachment",
     "Base",
     "SessionModel",
     "FileProposal",

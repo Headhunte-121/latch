@@ -2,26 +2,48 @@
 
 **A local coding assistant that asks before it changes anything.**
 
-Latch is a small web app that connects a model running on your own computer (through [Ollama](https://ollama.com)) to one project folder. The model can read and search the code, and it can propose edits. Edits are applied only after you approve them.
+Latch is a small web app that connects a model to one project folder. By default the model runs on your own computer (through [Ollama](https://ollama.com)); you can also choose a [cloud model](#cloud-models). The model can read and search the code, propose edits, and ask to run commands or read the web. By default, edits, commands and web requests happen only after you approve them.
 
 > [!NOTE]
 > Latch is early and experimental. It works for simple tasks with a small model, and it has [known limitations](#known-limitations). Review every change before you approve it.
 
 ## Features
 
-- **Local model.** Prompts and code go to Ollama on your machine, not to a cloud service.
-- **One folder at a time.** File tools are confined to the project folder you choose.
-- **Approval-gated edits.** Each proposed change is shown as a diff with **Apply** and **Reject**.
+- **Local by default.** Prompts and code go to Ollama on your machine. A cloud provider receives them only if you choose it and agree, and nothing is asked of the web without your permission.
+- **A model for each job.** Main, fallback, reviewer and helper can each be a different local or cloud model.
+- **Keeps going.** Short rate limits are waited out, and a fallback model takes over when the main one is unavailable.
+- **Second opinion.** Ask a reviewer model to check a change before you approve it.
+- **Agent loop.** The model searches, reads and edits in steps, using the model's native tool calling.
+- **Finds things.** Files by name pattern, and text as written or by regular expression.
+- **Deletes and renames** files, with your approval and **Undo**. See [files](#finding-and-changing-files).
+- **Live replies.** Text and tool activity appear as they happen, and **Stop** ends a run.
+- **Conversation memory.** Earlier turns are sent with each request and trimmed to fit the context window.
+- **Targeted edits.** Changes replace pieces of a file and keep its line endings. Differences in indentation are tolerated.
+- **Self-checking changes.** A change that would break Python, JSON or TOML syntax, or swap code for "...", goes back to the model to fix.
+- **Asks first.** Every change is shown as a diff, and is refused if the file changed in the meantime.
+- **Permissions you choose.** Let a chat apply changes by itself, or always allow one command, tool or web site. See [permissions](#permissions).
+- **Reads the web.** The model can ask to read a public page, and to search if you add a search key. See [web access](#web-access).
+- **Takes images.** Paste, drop or attach screenshots for a model that can see them.
+- **Plan first.** In plan mode the model only reads, then says what it would change. You start the plan when you are happy with it.
+- **Task list.** For longer work the model keeps a short to-do list, shown above the message box.
+- **Talk while it works.** A message you send during a reply is read before its next step.
+- **Knows your project.** The model gets a map of files, functions and classes. Search follows `.gitignore`.
+- **Hides credentials.** Files such as `.env` and private keys are not shown to the model.
+- **Project notes.** A `LATCH.md` or `AGENTS.md` file in your folder is given to the model.
 - **MCP, written from the spec.** A client, host and server framework for the [Model Context Protocol](https://modelcontextprotocol.io), without an MCP library. Supports protocol `2026-07-28` with fallback to the older handshake.
-- **Tool consent.** MCP tools ask before running unless you list them as auto-approved.
-- **Chats per folder.** Each chat keeps its own folder, messages and pending approvals.
+- **One folder per chat.** File tools are confined to the folder you choose.
+- **Commands and tests.** The model can ask to run them. You see the exact command, approve it, watch its output and can stop it.
+- **Say why not.** Reject a change or command with a reason, and the agent tries what you asked instead.
+- **Undo.** Revert an applied change, deletion or rename, as long as the files have not changed since.
+- **Attach files** by typing `@` in a message.
+- **Settings in the app.** Choose models and context sizes, and rename or delete chats.
 
 ## Requirements
 
 | | |
 |---|---|
 | Python | 3.12 or newer |
-| Ollama | with the `qwen3.5:4b` model |
+| Model | Ollama with `qwen3.5:4b`, or a [cloud provider](#cloud-models) key |
 | System | Developed and tested on Windows 11 |
 | Browser | Any current browser. The page loads its display libraries from a CDN, so formatting needs an internet connection. |
 
@@ -57,14 +79,27 @@ python app.py
 
 Open <http://127.0.0.1:8080>, choose a project folder, and send a message. On Windows you can also start the app with `run.bat`.
 
-The app opens without Ollama too. You can browse files and see tools, but messages will return a connection error.
+The app opens without Ollama too. Until you choose a cloud model, you can browse files and see tools, but messages will return a connection error.
+
+## Cloud models
+
+Latch can use Google Gemini, OpenAI, Anthropic, OpenRouter, Groq, Mistral, DeepSeek, or your own OpenAI-compatible server.
+
+1. Get a key from the provider.
+2. Set it as an environment variable such as `GEMINI_API_KEY`, or add the line `GEMINI_API_KEY=your-key` to a file `state/.env` that you create.
+3. In **Panel > Model**, choose the provider for a job and agree to send your code to it.
+
+> [!IMPORTANT]
+> A cloud model receives your messages, the file contents it reads and tool results. Free tiers may use them for training: Google's does. Read the provider's terms.
+
+[docs/MODELS.md](docs/MODELS.md) lists models, free limits, privacy terms and which model suits which job.
 
 ## How it works
 
 ```mermaid
 flowchart LR
     You -->|message| App[Latch app]
-    App -->|prompt| Model[Ollama model]
+    App -->|prompt| Model[Local or cloud model]
     Model -->|tool request| App
     App -->|read and search| Folder[Project folder]
     App <-->|JSON-RPC over stdio| MCP[MCP servers]
@@ -74,12 +109,77 @@ flowchart LR
 
 The model never touches files or servers itself. It asks, and the app decides what to run.
 
-| Action | Needs approval |
+After you approve, or reject with a reason, the agent continues by itself. It pauses after 25 steps (up to 6 replies that only update the task list are not counted), and **Continue** lets it carry on. It stops if it repeats the same call three times with nothing changed. It also waits for you after you stop a command, or reject without saying why.
+
+You can keep typing while it works. Your message is read before the agent's next step; if a request is waiting, it is sent after you decide. **Stop** puts unread messages back in the box.
+
+| Tool | Needs approval |
 |---|---|
-| List, read and search files | No |
-| Create or change a file | Yes |
+| `list_files`, `read_file`, `search_code`, `update_tasks` | No |
+| `edit_file`, `write_file`, `rename_file` | Yes, unless the chat applies changes automatically |
+| `delete_file` | Yes, every time |
+| `run_command` | Yes, unless you always allow that exact command |
+| `web_fetch` | Yes, unless you always allow that site |
+| `web_search` | Yes, unless you always allow searches |
 | MCP tool listed in `autoApprove` | No |
-| Any other MCP tool | Yes |
+| Any other MCP tool | Yes, unless you always allow it |
+
+## Finding and changing files
+
+- `list_files` accepts a name pattern such as `*.py`, `src/**/test_*` or `*.{js,ts}`.
+- `search_code` finds text, or a regular expression when the model asks for that, and can be limited to some files. A regular expression search is stopped after 15 seconds.
+- `delete_file` and `rename_file` handle one file at a time, up to 5 MB. Nothing is ever renamed over an existing file, and other files that mention the old name are not updated. Credential files are left to you.
+- **Undo** brings a deleted file back byte for byte. To allow this, Latch keeps a copy in its database until you clear or delete the chat.
+- After a rename, the model is shown lines that still use the old name.
+- Small models reach for shell commands. A plain `del`, `rm`, `mv` or `ren` of files is turned back to these tools, unless you always allow that exact command. The first `mkdir` for a new folder is answered with how folders are made; asked again, it comes to you.
+- A search that finds nothing as written, but looks like a regular expression, is tried as one.
+
+## Permissions
+
+Latch asks about everything until you say otherwise.
+
+| Setting | Where | Effect |
+|---|---|---|
+| Plan first, change nothing | Under the message box | The model can only look. Edits and commands are refused |
+| Ask before changes (default) | Under the message box | Every change waits for you |
+| Apply changes automatically | Under the message box | Changes in this chat apply at once, each with **Undo** |
+| Always allow | On a command, tool or web request | That exact command, that tool, that site or any search goes ahead in this folder without asking |
+
+- When a reply in plan mode ends with a plan, **Start the plan** leaves plan mode and carries it out, asking before each change. **Start, applying changes** carries it out without asking. To change the plan, just reply.
+- Plan mode is enforced by Latch, not left to the model. It holds even for commands you always allow. MCP tools listed in `autoApprove` still run.
+- Deleting a file always asks.
+- Some files are asked about even when changes apply automatically: hidden files and folders such as `.git` and `.github`, dependency folders, Windows scripts such as `.bat` and `.ps1`, `LATCH.md`, `AGENTS.md` and similar notes, and Latch's own files.
+- A whole drive, your home folder and system folders cannot apply changes automatically.
+- Once something in a reply is waiting for you, whatever follows it waits too.
+- Once a chat has read from the web, its changes, commands and MCP tools ask again, whatever you allowed. Sites and searches you allowed stay allowed. A new or cleared chat starts fresh.
+- In a chat that applies changes automatically, Windows does not run a program from the project folder just because you typed its name. Write `.\build.bat` instead of `build`.
+- Remove what you allowed in **Panel > Approvals**. Choosing another folder ends automatic changes; plan mode stays on.
+
+> [!WARNING]
+> With changes applied automatically and a test command always allowed, the model can write code and run it without asking you. Use that only for projects you trust, preferably under version control.
+
+## Web access
+
+The model can ask to read a page (`web_fetch`) and, with a search key, to search (`web_search`). You see the exact address or search before anything is sent.
+
+To set up search, add **one** of these lines to `state/.env` (or set it as an environment variable). Check each service's current price and free allowance.
+
+| Service | Line | Where to get the key |
+|---|---|---|
+| Ollama web search | `OLLAMA_API_KEY=...` | A free Ollama account: [ollama.com/settings/keys](https://ollama.com/settings/keys) |
+| Tavily | `TAVILY_API_KEY=...` | [tavily.com](https://tavily.com) |
+| Brave Search | `BRAVE_SEARCH_API_KEY=...` | [brave.com/search/api](https://brave.com/search/api/) |
+
+- Only public addresses on ports 80 and 443 are read, never this computer or your network. A redirect to another site is reported to the model, which has to ask for it.
+- Pages are turned into text. A long page is read in parts.
+- A page can contain text meant to steer the model. That is why a chat that has read the web asks before changing or running anything.
+- `LATCH_WEB=off` removes both tools.
+
+## Images
+
+Paste or drop an image, or use the **Image** button: up to four PNG, JPEG, GIF or WebP files per message. Large pictures are shrunk first. They are stored in Latch's database with the chat and removed with it.
+
+The model must be able to see images. If Ollama says it cannot, or the service refuses them, Latch tells you and sends the message without them. A cloud model receives your images like the rest of the chat.
 
 ## MCP servers
 
@@ -99,6 +199,22 @@ Servers are defined in [`mcp_servers.json`](mcp_servers.json). One example ships
 
 | Environment variable | Default | Purpose |
 |---|---|---|
+| `LATCH_PROVIDER` | `ollama` | Provider of the main model. Naming a cloud one here counts as agreeing to use it |
+| `LATCH_MODEL` | `qwen3.5:4b` | Model of that provider; it must support tool calling |
+| `LATCH_NUM_CTX` | `8192` | Local context window in tokens. Larger needs more memory |
+| `GEMINI_API_KEY` and others | (none) | [Cloud keys](docs/MODELS.md#add-a-key) |
+| `LATCH_KEYS_FILE` | `state/.env` | File of `NAME=value` keys. If you move it, keep it outside your project folders |
+| `LATCH_CUSTOM_URL` | `http://localhost:1234/v1` | Address of your own server |
+| `LATCH_CUSTOM_KEY` | (none) | Key for your own server, if it needs one |
+| `LATCH_TEMPERATURE` | `0.3` | For Ollama, Groq, Mistral and your own server. Lower is steadier |
+| `LATCH_THINK` | off | `on` lets the model reason first: slower, sometimes better |
+| `LATCH_MAX_STEPS` | `25` | Steps before a reply pauses, from 1 to 200 |
+| `LATCH_KEEP_ALIVE` | `5m` | How long the model stays loaded after a reply |
+| `LATCH_COMMANDS` | on | `off` stops the model from asking to run commands |
+| `LATCH_COMMAND_TIMEOUT` | `120` | Seconds before a command is stopped |
+| `LATCH_WEB` | on | `off` stops the model from asking to read or search the web |
+| `LATCH_SEARCH` | first key found | `ollama`, `tavily` or `brave` |
+| `LATCH_OLLAMA_URL` | `http://localhost:11434` | Ollama address |
 | `AGENT_HOST` | `127.0.0.1` | Address to listen on |
 | `AGENT_PORT` | `8080` | Port to listen on |
 | `AGENT_DB_PATH` | `state/agent.db` | Database location |
@@ -106,17 +222,32 @@ Servers are defined in [`mcp_servers.json`](mcp_servers.json). One example ships
 | `AGENT_ALLOWED_HOSTS` | (none) | Extra host names to accept, comma separated |
 | `FLASK_SECRET_KEY` | generated in `state/` | Session cookie key |
 
-To use a different model, change `DEFAULT_MODEL` in [`core/inference/ollama_client.py`](core/inference/ollama_client.py).
+On a laptop battery, `LATCH_KEEP_ALIVE=30s` unloads the model soon after each reply.
 
 ## Known limitations
 
-- **No conversation memory.** The model sees only your latest message and the tool results for it.
+- **Small models make mistakes.** Expect wrong or incomplete edits, and read each diff.
+- **Cloud providers are barely tested live.** Their clients are tested against stand-in servers that follow the documented formats. Against a real service, only short tool-use checks with two Gemini models have been run, and no coding task.
+- **Search services are untested live.** Images have been tried only with the default local model.
+- **Web pages can steer a small model.** In tests, `qwen3.5:4b` often did what text planted on a page told it to. Latch asked first every time, so read what you approve.
+- **Simple page reading.** A page that builds itself with JavaScript may show little text. System proxy settings are not used.
+- **Only Latch's web tools count as the web.** An MCP tool or a command that downloads something does not make a chat ask again.
+- **A review is advice.** The reviewer sees only the request and the diff, and can be wrong.
+- **Commands are not sandboxed.** An approved or allowed command can do anything your user account can. Read it first.
+- **Exact commands only.** An always-allowed command asks again if even one character differs.
+- **Messages wait for the step.** A message sent during a reply is read after the current model call or command, not during it.
+- **The plan is the last reply.** Latch cannot tell a plan from a question, so read it before you start it.
+- **The task list is the model's own account.** A small model may skip it or forget to mark a task done. **Dismiss** removes it.
+- **No background programs.** A command is stopped at the time limit, so Latch cannot keep a development server running.
+- **Very large projects.** File lists stop at 20,000 files. Search still covers every file.
+- **One file at a time.** Latch cannot delete or rename folders. Undoing a move leaves any folder it created.
+- **Read each deletion.** A small model can ask to delete the wrong file. Latch asks every time, and **Undo** brings it back.
+- **Renames may leave old names behind.** Ask for the references to be updated too: `qwen3.5:4b` did not always do it unasked.
+- **Token counts are estimates** when deciding what to trim.
 - **No login.** The app accepts only local host names, but other programs on your computer can call its API. Do not expose it to a network.
-- **Old proposals can overwrite newer edits** to the same file.
-- **Line endings may change** when an edit is written on Windows.
-- **Readable secrets.** Files such as `.env` inside the chosen folder can be read by the model.
-- **Tool requests are loosely parsed.** A tool call mentioned in a reply may be treated as a request.
-- **Task engine not connected.** The background task code in `core/execution` is not used by the app yet.
+- **Secrets are recognized by file name.** A password written inside an ordinary file can still be read by the model.
+- **One `.gitignore`.** Only the file in the project's top folder is followed.
+- **Task engine not connected.** The background task code in `core/execution` is not used by the app.
 
 See the [roadmap](ROADMAP.md) for what comes next, and [SECURITY.md](SECURITY.md) for the security model.
 
@@ -125,13 +256,16 @@ See the [roadmap](ROADMAP.md) for what comes next, and [SECURITY.md](SECURITY.md
 ```text
 app.py              Web app and API
 templates/          User interface
-core/aci/           File access, diffs, safety checks
+core/agent/         Agent loop, tools, memory, system prompt
+core/aci/           File access, search, diffs, safety checks
+core/web/           Safe page reading and search
 core/mcp/           MCP protocol, client, server, manager
-core/inference/     Ollama client
-core/context/       Prompt assembly and token estimates
+core/inference/     Model clients and job roles
+core/context/       Token estimates and tool registry
 core/storage/       Database models
 core/execution/     Task engine (not yet connected)
 mcp_servers/        Example MCP server
+evals/              Coding tasks that measure success with a real model
 tests/              Test suite
 ```
 
@@ -146,6 +280,16 @@ python -m pytest
 ```
 
 Tests use a temporary database. The one test that needs a real model is skipped when Ollama is not running. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Benchmark
+
+With Ollama running, measure how often the real model completes a set of coding tasks:
+
+```powershell
+python evals/run.py --repeat 2
+```
+
+It works in temporary folders, approves changes there automatically and saves details to `evals/results/`. Use it to compare models or settings; add `--provider` and `--model` to try a cloud model, which may cost money. The tasks are small, so a high score does not show how Latch handles a large project.
 
 ## License
 

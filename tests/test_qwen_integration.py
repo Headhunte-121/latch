@@ -42,11 +42,8 @@ def test_qwen_propose_edit_and_approval_flow(workspace_with_code):
         )
         assert ws_resp.status_code == 200
 
-        # 2. Ask Qwen in /chat to output the propose_edit JSON
-        prompt = (
-            "Output ONLY the JSON tool call for propose_edit to fix math_utils.py:\n"
-            '```json\n{"tool": "propose_edit", "args": {"path": "math_utils.py", "new_content": "def add(a, b):\\n    return a + b\\n"}}\n```'
-        )
+        # 2. Ask the model to fix the file
+        prompt = "The add function in math_utils.py subtracts. Fix it with the edit_file tool."
 
         chat_resp = client.post(
             "/chat",

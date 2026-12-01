@@ -6,7 +6,8 @@ from core.inference.ollama_client import (
     DEFAULT_API_URL as API_URL,
     generate_response,
     OllamaClient,
+    ModelError,
     extract_json_payload,
 )
 
-__all__ = ["MODEL", "API_URL", "generate_response", "OllamaClient", "extract_json_payload"]
+__all__ = ["MODEL", "API_URL", "generate_response", "OllamaClient", "ModelError", "extract_json_payload"]

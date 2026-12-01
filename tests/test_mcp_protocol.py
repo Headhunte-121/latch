@@ -13,6 +13,7 @@ import pytest
 import app as app_module
 from core.mcp import McpConnectionError, McpError, McpManager, McpServer, McpTimeoutError, StdioMcpClient
 from core.mcp import protocol as p
+from fakes import FakeModel
 
 ROOT = Path(__file__).parent.parent
 PROJECT_SERVER = str(ROOT / "mcp_servers" / "project_server.py")
@@ -216,37 +217,31 @@ def chat_client(manager, folder, monkeypatch):
     return client, headers
 
 
-def scripted_model(monkeypatch, *replies):
-    prompts = []
-    queue = list(replies)
-
-    def fake(prompt, system_prompt=None):
-        prompts.append((prompt, system_prompt))
-        return queue.pop(0)
-
-    monkeypatch.setattr(app_module, "generate_response", fake)
-    return prompts
+def scripted_model(monkeypatch, *script):
+    model = FakeModel(*script)
+    monkeypatch.setattr(app_module, "model_client", model)
+    return model
 
 
-APPEND = '```json\n{"tool": "project__append_note", "args": {"text": "remember this"}}\n```'
+APPEND = [("project__append_note", {"text": "remember this"})]
 
 
 def test_chat_runs_auto_approved_tool(chat_client, monkeypatch):
     client, headers = chat_client
-    prompts = scripted_model(
-        monkeypatch, '{"tool": "project__workspace_stats", "args": {}}', "One Python file.")
+    model = scripted_model(monkeypatch, [("project__workspace_stats", {})], "One Python file.")
     data = client.post("/chat", headers=headers, json={"prompt": "stats please"}).get_json()
     assert data["response"] == "One Python file." and data["mcp_calls"] == []
-    assert "project__append_note" in prompts[0][1]  # real tools advertised to the model
-    assert ".py: 1" in prompts[1][0]                # real result fed back
+    offered = {t["function"]["name"] for t in model.calls[0][1]}
+    assert "project__append_note" in offered             # real tools offered to the model
+    assert ".py: 1" in model.calls[1][0][-1]["content"]  # real result fed back
 
 
 def test_chat_approval_required_then_resumes(chat_client, folder, monkeypatch):
     client, headers = chat_client
-    prompts = scripted_model(monkeypatch, APPEND, "Saved your note.")
+    model = scripted_model(monkeypatch, APPEND, "Saved your note.")
     data = client.post("/chat", headers=headers, json={"prompt": "note it"}).get_json()
     [pending] = data["mcp_calls"]
-    assert pending["status"] == "PENDING"
+    assert pending["status"] == "PENDING" and data["reason"] == "approval"
     assert not (folder / "NOTES.md").exists()  # nothing ran yet
 
     url = f"/api/mcp/calls/{pending['id']}/decision"
@@ -254,10 +249,12 @@ def test_chat_approval_required_then_resumes(chat_client, folder, monkeypatch):
     assert intruder.status_code == 403
 
     decided = client.post(url, headers=headers, json={"decision": "approve"}).get_json()
-    assert decided["call"]["status"] == "EXECUTED"
-    assert decided["follow_up"]["response"] == "Saved your note."
+    assert decided["call"]["status"] == "EXECUTED" and decided["resume"] is True
     assert "remember this" in (folder / "NOTES.md").read_text(encoding="utf-8")
-    assert "Added to NOTES.md" in prompts[1][0]
+
+    resumed = client.post("/chat", headers=headers, json={"resume": True}).get_json()
+    assert resumed["response"] == "Saved your note."
+    assert "Added to NOTES.md" in model.calls[1][0][-1]["content"]
 
     again = client.post(url, headers=headers, json={"decision": "approve"})
     assert again.status_code == 400
@@ -270,7 +267,7 @@ def test_chat_rejected_call_never_runs(chat_client, folder, monkeypatch):
     [pending] = client.post("/chat", headers=headers, json={"prompt": "note it"}).get_json()["mcp_calls"]
     decided = client.post(f"/api/mcp/calls/{pending['id']}/decision", headers=headers,
                           json={"decision": "reject"}).get_json()
-    assert decided["call"]["status"] == "REJECTED" and decided["follow_up"] is None
+    assert decided["call"]["status"] == "REJECTED" and decided["resume"] is False
     assert not (folder / "NOTES.md").exists()
 
 

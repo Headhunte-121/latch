@@ -62,17 +62,21 @@ class MCPRegistry:
     Separates active tools (in prompt context) from deferred tools (stored in registry).
     """
 
-    def __init__(self, chars_per_token: float = 3.6):
+    def __init__(self, chars_per_token: float = 3.6, builtin=None):
         self.chars_per_token = chars_per_token
         self.connectors: Dict[str, MCPServerConnector] = {}
         self.system_tools: Dict[str, MCPTool] = {}
-        for name, description, properties in BUILTIN_TOOLS:
-            self.register_system_tool(name, description, {"type": "object", "properties": properties})
+        # `builtin` is the agent's own tools as (name, description, input schema).
+        if builtin is None:
+            builtin = [(name, description, {"type": "object", "properties": properties})
+                       for name, description, properties in BUILTIN_TOOLS]
+        for name, description, schema in builtin:
+            self.register_system_tool(name, description, schema)
 
     @classmethod
-    def from_snapshot(cls, servers: List[Dict[str, Any]]) -> "MCPRegistry":
+    def from_snapshot(cls, servers: List[Dict[str, Any]], builtin=None) -> "MCPRegistry":
         """Build a registry from McpManager.snapshot()."""
-        registry = cls()
+        registry = cls(builtin=builtin)
         for server in servers:
             connector = MCPServerConnector(
                 name=server["name"],
