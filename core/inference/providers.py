@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from .anthropic_client import BASE_URL as ANTHROPIC_URL
 from .anthropic_client import AnthropicClient
+from .base import prefer_ipv4
 from .openai_client import OpenAICompatibleClient
 
 DEFAULT_CUSTOM_URL = "http://localhost:1234/v1"  # LM Studio's default
@@ -38,7 +39,9 @@ class Provider:
 
 
 def _picks(main: str, fallback: str, reviewer: str, helper: str) -> Dict[str, str]:
-    return {"main": main, "fallback": fallback, "reviewer": reviewer, "helper": helper}
+    # The worker reads a lot and answers briefly: the cheap model suits it.
+    return {"main": main, "fallback": fallback, "reviewer": reviewer, "helper": helper,
+            "worker": helper}
 
 
 PROVIDERS: Dict[str, Provider] = {p.id: p for p in (
@@ -162,6 +165,7 @@ def build_client(provider_id: str, model: str, num_ctx: int, key_file: Path, tem
     if provider_id == "custom":
         base = custom_url()
         problem = url_problem(base) or ""
+        base = prefer_ipv4(base)
     return OpenAICompatibleClient(
         provider_id, base, model, key, provider.key_env, provider.label, num_ctx,
         temperature if provider.own_temperature else None,

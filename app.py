@@ -648,7 +648,8 @@ def builtin_tools(sid: str, ws: Optional[Path]) -> list:
     finally:
         db.close()
     specs = agent_core.builtin_specs(ws, commands_enabled, planning,
-                                     web_access.tools() if web_access else [])
+                                     web_access.tools() if web_access else [],
+                                     worker=models_hub.client("worker") is not None)
     return [(spec["function"]["name"], spec["function"]["description"],
              spec["function"]["parameters"]) for spec in specs]
 
@@ -1413,7 +1414,8 @@ def start_agent_turn():
     agent = agent_core.Agent(
         models_hub.client("main"), mcp_manager, SessionLocal, commands=commands_enabled,
         fallback=models_hub.client("fallback"), helper=models_hub.client("helper"),
-        start_command=start_allowed_command if commands_enabled else None, web=web_access)
+        start_command=start_allowed_command if commands_enabled else None, web=web_access,
+        worker=models_hub.client("worker"))
     new_message = None if resume or carry_on or start_plan else prompt
     return sid, agent.run(sid, ws, new_message, plan=plan, images=images), release
 
@@ -1467,6 +1469,39 @@ def chat_stream():
     response.headers["Cache-Control"] = "no-store"
     response.call_on_close(release)
     return response
+
+
+_warming = threading.Lock()
+
+
+@app.route("/api/chat/warm", methods=["POST"])
+def warm_chat():
+    """
+    While the user types, have a local model read the chat so far, so the reply starts
+    sooner. Cloud models are never sent anything here. Returns at once.
+    """
+    sid = get_current_session_id()
+    ws = get_session_workspace(sid)
+    main = models_hub.client("main")
+    if getattr(main, "provider", None) != "ollama" or not hasattr(main, "prepare"):
+        return jsonify({"status": "skipped", "reason": "Only a local model is prepared"})
+    with _busy_lock:
+        if sid in _busy_sessions:
+            return jsonify({"status": "skipped", "reason": "The chat is working"})
+    if not _warming.acquire(blocking=False):
+        return jsonify({"status": "skipped", "reason": "Already preparing"})
+
+    def work():
+        try:
+            agent_core.Agent(main, mcp_manager, SessionLocal, commands=commands_enabled,
+                             web=web_access, worker=models_hub.client("worker")).warm(sid, ws)
+        except Exception:  # only a head start: the real request reports any problem
+            app.logger.debug("Preparing the model failed", exc_info=True)
+        finally:
+            _warming.release()
+
+    threading.Thread(target=work, daemon=True).start()
+    return jsonify({"status": "warming"})
 
 
 @app.route("/chat", methods=["POST"])

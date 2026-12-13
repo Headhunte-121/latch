@@ -38,8 +38,10 @@ from .fileops import (DELETE, RENAME, WRITE, Taken, action_of, apply_change, cur
 from .history import MAX_RESULT_TOKENS, count_tokens
 from .permissions import COMMAND, SEARCH, SITE, TOOL
 from .tasks import DONE, STATUSES, read_tasks, save_tasks
+from .worker import run_worker
 
 RUN_COMMAND = "run_command"
+ASK_WORKER = "ask_worker"
 UPDATE_TASKS = "update_tasks"
 _ON_ONE_FILE = ("read_file", "edit_file", "write_file", "delete_file", "rename_file")
 # Not usable while planning.
@@ -147,6 +149,15 @@ BUILTIN_TOOLS: Dict[str, Dict[str, Any]] = {
 }
 
 
+WORKER_DEFINITION: Dict[str, Any] = {
+    "description": "Hand a reading job to a helper model, such as finding where something is "
+                   "done or summarizing some files. It can only list, search and read, starts "
+                   "without this conversation, and replies with a short answer.",
+    "parameters": _schema({"job": {"type": "string", "description":
+                                   "What to find out, with any file or name you already know"}},
+                          ["job"]),
+}
+
 WEB_DEFINITIONS: Dict[str, Dict[str, Any]] = {
     WEB_SEARCH: {
         "description": "Search the web for documentation or current facts. Returns titles, "
@@ -173,13 +184,15 @@ def _material(text: str) -> str:
 
 
 def builtin_specs(workspace: Optional[Path], commands: bool = True, planning: bool = False,
-                  web: Sequence[str] = ()) -> List[Dict[str, Any]]:
+                  web: Sequence[str] = (), worker: bool = False) -> List[Dict[str, Any]]:
     """The built-in tools offered in a chat, in the format Ollama expects."""
     unused = set() if commands else {RUN_COMMAND}
     if planning:
         unused |= {*CHANGING, UPDATE_TASKS}
     chosen = {name: definition for name, definition in BUILTIN_TOOLS.items()
               if workspace and name not in unused}
+    if worker and workspace:
+        chosen[ASK_WORKER] = WORKER_DEFINITION
     chosen.update((name, WEB_DEFINITIONS[name]) for name in web)
     return [{"type": "function", "function": {"name": name, **definition}}
             for name, definition in chosen.items()]
@@ -372,7 +385,7 @@ def _stored(db, proposal: FileProposal) -> FileProposal:
 class ToolBox:
     def __init__(self, db, session_id: str, workspace: Optional[Path], mcp_manager,
                  max_result_tokens: int = 2500, request: str = "", commands: bool = True,
-                 permissions=None, may_start: bool = False, web=None):
+                 permissions=None, may_start: bool = False, web=None, worker=None):
         self.db = db
         self.session_id = session_id
         self.workspace = workspace
@@ -382,6 +395,7 @@ class ToolBox:
         self.permissions = permissions  # what may happen without asking; None asks for all
         self.may_start = may_start      # whether someone can run an allowed command
         self.web = web                  # None leaves the web tools out
+        self.worker = worker            # a model for reading jobs; None leaves ask_worker out
         self.request_names = names_in_message(request)  # from the user's latest message
         self.new_turn()
 
@@ -396,7 +410,8 @@ class ToolBox:
     def specs(self) -> List[Dict[str, Any]]:
         """Tool definitions in the format Ollama expects."""
         planning = self.planning()
-        specs = builtin_specs(self.workspace, self.commands, planning, self.web_tools())
+        specs = builtin_specs(self.workspace, self.commands, planning, self.web_tools(),
+                              worker=self.worker is not None)
         for tool in self.mcp.tools(self.workspace):
             # While planning, only tools the user already lets run unasked are offered.
             if not tool.is_deferred and (tool.auto_approve or not planning):
@@ -435,6 +450,8 @@ class ToolBox:
                 return ToolOutcome(PLANNING, "error")
             if name in WEB_TOOLS:
                 return self._web(name, arguments)
+            if name == ASK_WORKER:
+                return self._ask_worker(arguments)
             if name in BUILTIN_TOOLS:
                 if not self.workspace:
                     return ToolOutcome("Error: no project folder is selected.", "error")
@@ -559,6 +576,16 @@ class ToolBox:
         if len(matches) > MAX_MATCHES:
             text += "\n[more matches; use a more specific query, or narrow files]"
         return ToolOutcome(self._limit(text))
+
+    def _ask_worker(self, arguments: Dict[str, Any]) -> ToolOutcome:
+        if self.worker is None or not self.workspace:
+            return ToolOutcome("Error: no worker model is set up. Do the job yourself.", "error")
+        problem = check_arguments(WORKER_DEFINITION["parameters"], arguments)
+        if problem:
+            return ToolOutcome(f"Error: {problem}", "error")
+        text, worked = run_worker(self.worker, self.workspace, arguments["job"])
+        return ToolOutcome(self._limit(text), "ok" if worked else "error",
+                           {"worker": self.worker.model})
 
     # ------------------------------------------------------------------ the task list
     def _update_tasks(self, tasks: List[Any]) -> ToolOutcome:

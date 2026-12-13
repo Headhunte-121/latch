@@ -30,7 +30,7 @@ from .history import (estimate_correction, estimate_tokens, fit_to_budget, messa
 from .images import has_images, with_image_data, without_images
 from .mentions import attached_files
 from .permissions import Permissions
-from .prompt import build_system_prompt
+from .prompt import build_system_prompt, task_note, with_task_note
 from .summary import SUMMARY_TOKENS, summarize, with_notes
 from .tasks import drop_finished_tasks, session_tasks
 from .tools import BUILTIN_TOOLS, UPDATE_TASKS, ToolBox, names_in_message, result_limit_for
@@ -198,7 +198,8 @@ def can_resume(db, session_id: str) -> bool:
 
 class Agent:
     def __init__(self, model, mcp_manager, session_factory, commands: bool = True,
-                 fallback=None, helper=None, sleep=time.sleep, start_command=None, web=None):
+                 fallback=None, helper=None, sleep=time.sleep, start_command=None, web=None,
+                 worker=None):
         self.model = model
         self.mcp = mcp_manager
         self.session_factory = session_factory
@@ -210,6 +211,7 @@ class Agent:
         # None if it could not start. Without it, every command waits for approval.
         self.start_command = start_command
         self.web = web            # reads pages and searches; None leaves those tools out
+        self.worker = worker      # takes reading jobs from the model; None leaves it out
 
     def _can_fall_back(self, model, error: ModelError) -> bool:
         spare = self.fallback
@@ -263,19 +265,9 @@ class Agent:
                 yield {"type": "user", "message": serialize_message(row)}
 
             model = self.model  # replaced by the fallback if this one cannot reply
-            permissions = Permissions(db, session_id, workspace)
-            toolbox = ToolBox(db, session_id, workspace, self.mcp,
-                              request=latest_request(session_rows(db, session_id)),
-                              max_result_tokens=_result_limit(model), commands=self.commands,
-                              permissions=permissions, may_start=self.start_command is not None,
-                              web=self.web)
-            specs = toolbox.specs()
+            permissions, toolbox, specs, system = self._setup(db, session_id, workspace, model)
             known = {s["function"]["name"] for s in specs} | set(BUILTIN_TOOLS)
             planning = permissions.planning()
-            system = build_system_prompt(workspace, commands=self.commands,
-                                         applies_changes=permissions.applies_changes(),
-                                         planning=planning, tasks=session_tasks(db, session_id),
-                                         web=toolbox.web_tools())
             seen: Dict[str, int] = {}
             fixed = estimate_tokens(system) + estimate_tokens(specs)
             correction = _last_correction(session_rows(db, session_id), _identity(model)[1])
@@ -305,6 +297,9 @@ class Agent:
                     if blind:
                         messages = without_images(messages, CANNOT_SEE)
                     messages = with_image_data(db, session_id, messages)
+                    note = task_note(session_tasks(db, session_id), planning)
+                    if note:
+                        messages = with_task_note(messages, note)
                     estimated = fixed + sum(message_tokens(m) for m in messages)
                     partial = {"content": [], "thinking": []}
                     try:
@@ -452,6 +447,45 @@ class Agent:
                     self._save(db, session_id, "assistant", text, {"stopped": True})
             finally:
                 db.close()
+
+    def _setup(self, db, session_id: str, workspace: Optional[Path], model):
+        """The permissions, tools, tool definitions and system prompt for a model call."""
+        permissions = Permissions(db, session_id, workspace)
+        toolbox = ToolBox(db, session_id, workspace, self.mcp,
+                          request=latest_request(session_rows(db, session_id)),
+                          max_result_tokens=_result_limit(model), commands=self.commands,
+                          permissions=permissions, may_start=self.start_command is not None,
+                          web=self.web, worker=self.worker)
+        specs = toolbox.specs()
+        system = build_system_prompt(workspace, commands=self.commands,
+                                     applies_changes=permissions.applies_changes(),
+                                     planning=permissions.planning(),
+                                     keep_for=session_id,
+                                     web=toolbox.web_tools(), worker=toolbox.worker is not None)
+        return permissions, toolbox, specs, system
+
+    def warm(self, session_id: str, workspace: Optional[Path]) -> bool:
+        """
+        Have a local model read this chat so far, as the next request will begin, while the
+        user is still typing. The model is loaded if it was not, and Ollama keeps what it
+        read, so the reply starts sooner. Returns whether anything was sent.
+        """
+        prepare = getattr(self.model, "prepare", None)
+        if prepare is None:
+            return False
+        db = self.session_factory()
+        try:
+            _, _, specs, system = self._setup(db, session_id, workspace, self.model)
+            rows = session_rows(db, session_id)
+            correction = _last_correction(rows, _identity(self.model)[1])
+            fixed = estimate_tokens(system) + estimate_tokens(specs)
+            budget = int(self.model.num_ctx * 0.75 / correction) - fixed
+            messages, _ = fit_to_budget(to_messages(rows), max(500, budget))
+            messages = with_image_data(db, session_id, messages)
+        finally:
+            db.close()
+        prepare([{"role": "system", "content": system}, *messages], specs)
+        return True
 
     def _take_queued(self, db, session_id: str, workspace: Optional[Path]):
         """Add queued messages to the conversation. Returns whether there were any."""

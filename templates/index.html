@@ -1408,6 +1408,7 @@
       ["fallback", "Fallback", "Takes over when the main model is limited or unreachable, and receives the chat then."],
       ["reviewer", "Reviewer", "Gives a second opinion on a change when you ask. A different model catches more."],
       ["helper", "Helper", "Summarizes old turns that no longer fit. Pick a small, cheap model."],
+      ["worker", "Worker", "Takes reading jobs from the main model, such as finding where something is done. It can only read, and its answer is checked by the main model."],
     ];
 
     const findProvider = id => state.settings.providers.find(p => p.id === id);
@@ -1703,13 +1704,13 @@
     const TOOL_LABELS = {
       list_files: "List files", read_file: "Read", search_code: "Search",
       edit_file: "Edit", write_file: "Write", delete_file: "Delete", rename_file: "Rename",
-      run_command: "Command", update_tasks: "Task list",
+      run_command: "Command", update_tasks: "Task list", ask_worker: "Worker",
       web_fetch: "Web page", web_search: "Web search",
     };
 
     function toolTitle(name, args) {
       const tasks = name === "update_tasks" && Array.isArray(args?.tasks) ? args.tasks : null;
-      let target = args && (args.path || args.query || args.command || args.url) || "";
+      let target = args && (args.path || args.query || args.command || args.url || args.job) || "";
       if (tasks) target = `${tasks.length} task${tasks.length === 1 ? "" : "s"}`;
       if (name === "rename_file" && args?.new_path) target = `${args.path} → ${args.new_path}`;
       if (name === "list_files" && args?.pattern) {
@@ -2104,7 +2105,16 @@
     }
 
     const promptInput = $("promptInput");
+    // While the user types, a local model reads the chat so far, so the reply starts sooner.
+    const warmedAt = new Map();
+    function warmUp() {
+      const sid = state.sessionId;
+      if (!sid || state.runs.has(sid) || Date.now() - (warmedAt.get(sid) || 0) < 60000) return;
+      warmedAt.set(sid, Date.now());
+      api("/api/chat/warm", { method: "POST" }).catch(() => {});
+    }
     promptInput.addEventListener("input", () => {
+      warmUp();
       promptInput.style.height = "auto";
       promptInput.style.height = Math.min(Math.max(promptInput.scrollHeight, 34), 180) + "px";
     });

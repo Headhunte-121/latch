@@ -10,13 +10,15 @@ Latch is a small web app that connects a model to one project folder. By default
 ## Features
 
 - **Local by default.** Prompts and code go to Ollama on your machine. A cloud provider receives them only if you choose it and agree, and nothing is asked of the web without your permission.
-- **A model for each job.** Main, fallback, reviewer and helper can each be a different local or cloud model.
+- **A model for each job.** Main, fallback, reviewer, helper and worker can each be a different local or cloud model.
+- **Hands off reading jobs.** The main model can ask a worker model, such as your local one, to search and summarize files. The worker can only read.
 - **Keeps going.** Short rate limits are waited out, and a fallback model takes over when the main one is unavailable.
 - **Second opinion.** Ask a reviewer model to check a change before you approve it.
 - **Agent loop.** The model searches, reads and edits in steps, using the model's native tool calling.
 - **Finds things.** Files by name pattern, and text as written or by regular expression.
 - **Deletes and renames** files, with your approval and **Undo**. See [files](#finding-and-changing-files).
 - **Live replies.** Text and tool activity appear as they happen, and **Stop** ends a run.
+- **Quick with a local model.** While you type, Ollama loads the model and reads the chat so far, and later requests start the way earlier ones did so Ollama can reuse what it read.
 - **Conversation memory.** Earlier turns are sent with each request and trimmed to fit the context window.
 - **Targeted edits.** Changes replace pieces of a file and keep its line endings. Differences in indentation are tolerated.
 - **Self-checking changes.** A change that would break Python, JSON or TOML syntax, or swap code for "...", goes back to the model to fix.
@@ -115,7 +117,7 @@ You can keep typing while it works. Your message is read before the agent's next
 
 | Tool | Needs approval |
 |---|---|
-| `list_files`, `read_file`, `search_code`, `update_tasks` | No |
+| `list_files`, `read_file`, `search_code`, `update_tasks`, `ask_worker` | No |
 | `edit_file`, `write_file`, `rename_file` | Yes, unless the chat applies changes automatically |
 | `delete_file` | Yes, every time |
 | `run_command` | Yes, unless you always allow that exact command |
@@ -214,7 +216,7 @@ Servers are defined in [`mcp_servers.json`](mcp_servers.json). One example ships
 | `LATCH_COMMAND_TIMEOUT` | `120` | Seconds before a command is stopped |
 | `LATCH_WEB` | on | `off` stops the model from asking to read or search the web |
 | `LATCH_SEARCH` | first key found | `ollama`, `tavily` or `brave` |
-| `LATCH_OLLAMA_URL` | `http://localhost:11434` | Ollama address |
+| `LATCH_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama address. `localhost` is read as `127.0.0.1`; for an Ollama that listens only on IPv6, write `http://[::1]:11434` |
 | `AGENT_HOST` | `127.0.0.1` | Address to listen on |
 | `AGENT_PORT` | `8080` | Port to listen on |
 | `AGENT_DB_PATH` | `state/agent.db` | Database location |
@@ -223,6 +225,15 @@ Servers are defined in [`mcp_servers.json`](mcp_servers.json). One example ships
 | `FLASK_SECRET_KEY` | generated in `state/` | Session cookie key |
 
 On a laptop battery, `LATCH_KEEP_ALIVE=30s` unloads the model soon after each reply.
+
+### Speed with a local model
+
+- Ollama reuses what it read last time when a request starts the same way, so most model calls in a reply only read what is new. Latch keeps the start of its requests steady for this.
+- When you start typing, Latch has Ollama load the model and read the chat so far (at most once a minute). After the model had been unloaded, this brought the first reply's start from about 9 seconds to 0.4.
+- The start of each request stays the same through a chat: the task list goes at the end, and the project map is kept until files are added, removed or renamed. After approving a change in a 21,000-token chat, the next call read its prompt in 0.12 seconds instead of 8.4.
+- A larger context means less is trimmed. `qwen3.5:4b` needs little memory for it: on an 8 GB card, 3.3 GB at 8k, 4.1 GB at 32k and 5.2 GB at 64k, all at full speed. At 128k it no longer fits and writes about ten times slower. Choose the size in **Panel > Model**.
+- Reading a long chat from scratch is still slow, about 2,300 tokens a second, so a 50,000-token chat takes about 20 seconds after Ollama has forgotten it.
+- Each call reports how long Ollama spent reading the prompt, writing and loading.
 
 ## Known limitations
 

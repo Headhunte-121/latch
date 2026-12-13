@@ -10,7 +10,7 @@ from model_adapter import MODEL
 
 def model_available() -> bool:
     try:
-        with urllib.request.urlopen("http://localhost:11434/api/tags", timeout=2) as resp:
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2) as resp:
             return MODEL in [m.get("name") for m in json.load(resp).get("models", [])]
     except Exception:
         return False

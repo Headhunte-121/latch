@@ -12,8 +12,11 @@ Facts about other companies' services on this page were read from their document
 | Fallback | Takes over when the main model is rate limited or unreachable | A different provider, or your local model so that work continues offline |
 | Reviewer | Gives a second opinion on a change when you press **Second opinion** | A strong model, ideally not the one that wrote the change |
 | Helper | Summarizes earlier turns that no longer fit | Something small and cheap |
+| Worker | Takes reading jobs the main model hands it with `ask_worker`, such as finding where something is done | Something cheap that handles tools well, such as your local model under a cloud main model |
 
-Only Main is required. Choose them in **Panel > Model**.
+Only Main is required.
+
+The worker starts without the conversation, can only list, search and read project files, and answers in at most about 1,500 tokens, naming the files it read. It cannot change anything, run commands or reach the web. A small worker can be wrong, so the main model is told to read a file itself before changing it. With `qwen3.5:4b` as both main and worker, asking for the worker got the right answer in 3 of 3 runs; unasked, the model searched by itself. A cloud worker receives the files it reads. Choose them in **Panel > Model**.
 
 Suggested starting points:
 
@@ -98,7 +101,7 @@ For 8 GB of video memory, from the [Ollama library](https://ollama.com/library/q
 
 | Model | Fit | Use |
 |---|---|---|
-| `qwen3.5:4b` | fits | The tested default: tools, thinking and images |
+| `qwen3.5:4b` | fits, even at 64k context (5.2 GB) | The tested default: tools, thinking and images |
 | `qwen3.5:2b` | fits | Faster, weaker |
 | `qwen3.5:0.8b` | fits | Helper summaries |
 | `qwen3.5:9b` | borderline (about 7 GB) | May spill into main memory and slow down |

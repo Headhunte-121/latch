@@ -13,10 +13,10 @@ try:
 except ImportError:
     from ...config import SYSTEM_PROMPT
 
-from .base import STREAM_ERRORS, ModelError
+from .base import STREAM_ERRORS, ModelError, prefer_ipv4
 
 DEFAULT_MODEL = "qwen3.5:4b"
-DEFAULT_API_URL = "http://localhost:11434/api/chat"
+DEFAULT_API_URL = "http://127.0.0.1:11434/api/chat"
 # Ollama defaults to 4k on GPUs under 24 GB and silently drops what does not fit.
 DEFAULT_NUM_CTX = 8192
 # Some model files default to chat settings (Qwen: temperature 1, presence_penalty 1.5)
@@ -34,7 +34,7 @@ class OllamaClient:
     def __init__(self, api_url: str = DEFAULT_API_URL, model: str = DEFAULT_MODEL, timeout: int = 300,
                  num_ctx: int = DEFAULT_NUM_CTX, think: bool = False, keep_alive: str = "5m",
                  temperature: float = DEFAULT_TEMPERATURE):
-        self.api_url = api_url
+        self.api_url = prefer_ipv4(api_url)
         self.model = model
         self.timeout = timeout
         self.num_ctx = num_ctx
@@ -45,7 +45,7 @@ class OllamaClient:
     @classmethod
     def from_env(cls) -> "OllamaClient":
         """Settings from LATCH_* environment variables."""
-        base = os.environ.get("LATCH_OLLAMA_URL", "http://localhost:11434").rstrip("/")
+        base = os.environ.get("LATCH_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
         try:
             num_ctx = max(2048, int(os.environ.get("LATCH_NUM_CTX", DEFAULT_NUM_CTX)))
         except ValueError:
@@ -98,23 +98,7 @@ class OllamaClient:
         {"type": "done", "content", "thinking", "tool_calls", "stats"}.
         Closing the generator closes the connection, which stops generation.
         """
-        payload: Dict[str, Any] = {
-            "model": self.model,
-            "messages": [_for_ollama(message) for message in messages],
-            "stream": True,
-            "think": self.think,
-            "keep_alive": self.keep_alive,
-            "options": {"num_ctx": self.num_ctx, "temperature": self.temperature,
-                        "presence_penalty": 0},
-        }
-        if tools:
-            payload["tools"] = tools
-        req = urllib.request.Request(
-            self.api_url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "User-Agent": "Latch/0.2"},
-            method="POST",
-        )
+        req = self._request(self._payload(messages, tools))
 
         content: List[str] = []
         thinking: List[str] = []
@@ -147,6 +131,11 @@ class OllamaClient:
                                 "reply_tokens": chunk.get("eval_count"),
                                 "done_reason": chunk.get("done_reason"),
                                 "num_ctx": self.num_ctx,
+                                # Reading the prompt is fast when Ollama can reuse the
+                                # start of the previous one; these show whether it did.
+                                "prompt_seconds": _seconds(chunk.get("prompt_eval_duration")),
+                                "reply_seconds": _seconds(chunk.get("eval_duration")),
+                                "load_seconds": _seconds(chunk.get("load_duration")),
                             },
                         }
                         return
@@ -160,6 +149,52 @@ class OllamaClient:
         except STREAM_ERRORS as exc:
             raise ModelError(f"The model connection failed: {exc}", transient=True) from exc
         raise ModelError("The model stopped before finishing its reply.", transient=True)
+
+    def _payload(self, messages: List[Dict[str, Any]],
+                 tools: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+        # A request that differs in num_ctx makes Ollama load the model again, and one that
+        # starts differently cannot reuse what Ollama read last time: keep both steady.
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": [_for_ollama(message) for message in messages],
+            "stream": True,
+            "think": self.think,
+            "keep_alive": self.keep_alive,
+            "options": {"num_ctx": self.num_ctx, "temperature": self.temperature,
+                        "presence_penalty": 0},
+        }
+        if tools:
+            payload["tools"] = tools
+        return payload
+
+    def _request(self, payload: Dict[str, Any]) -> urllib.request.Request:
+        return urllib.request.Request(
+            self.api_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "Latch/0.2"},
+            method="POST",
+        )
+
+    def prepare(self, messages: List[Dict[str, Any]],
+                tools: Optional[List[Dict[str, Any]]] = None) -> None:
+        """
+        Load the model and have it read a prompt now, writing a single token. Ollama keeps
+        what it read, so a request that starts the same way soon after begins at once.
+        Raises ModelError.
+        """
+        payload = self._payload(messages, tools)
+        payload["stream"] = False
+        payload["options"]["num_predict"] = 1
+        try:
+            with urllib.request.urlopen(self._request(payload), timeout=self.timeout) as resp:
+                resp.read()
+        except urllib.error.HTTPError as exc:
+            raise ModelError(_http_error_message(exc), status=exc.code) from exc
+        except urllib.error.URLError as exc:
+            raise ModelError(f"Cannot reach Ollama. Is it running? ({exc.reason})",
+                             unavailable=True) from exc
+        except STREAM_ERRORS as exc:
+            raise ModelError(f"The model connection failed: {exc}") from exc
 
     def generate(self, user_prompt: str, system_prompt: Optional[str] = None) -> str:
         """Single prompt, whole reply. Used by the task engine; errors come back as text."""
@@ -185,6 +220,10 @@ def _for_ollama(message: Dict[str, Any]) -> Dict[str, Any]:
     if images:
         clean["images"] = images
     return clean
+
+
+def _seconds(nanoseconds: Any) -> Optional[float]:
+    return round(nanoseconds / 1e9, 3) if isinstance(nanoseconds, (int, float)) else None
 
 
 def _normalize_call(call: Any) -> Optional[Dict[str, Any]]:

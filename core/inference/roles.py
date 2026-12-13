@@ -5,6 +5,7 @@ Which model does which job. The choice is saved next to the database.
   fallback  takes over when the main model is rate limited or cannot be reached
   reviewer  gives a second opinion on a proposed change, when you ask
   helper    a small model that summarizes earlier turns which no longer fit
+  worker    takes reading jobs from the main model: searching and summarizing files
 
 A cloud model is used only after you agree to send your code to that provider.
 """
@@ -19,8 +20,8 @@ from typing import Any, Callable, Dict, Optional, Set
 from . import providers
 from .base import ModelError, key_problem
 
-ROLES = ("main", "fallback", "reviewer", "helper")
-LOCAL_CONTEXT_CHOICES = (4096, 8192, 16384, 32768)
+ROLES = ("main", "fallback", "reviewer", "helper", "worker")
+LOCAL_CONTEXT_CHOICES = (4096, 8192, 16384, 32768, 65536, 131072)
 CLOUD_CONTEXT_CHOICES = (8192, 16384, 32768, 65536, 131072)
 MODEL_LIST_SECONDS = 600
 _MODEL_NAME = re.compile(r"[A-Za-z0-9~][A-Za-z0-9._:/@+~-]{0,199}")
@@ -260,7 +261,8 @@ class ModelHub:
         current = self._local().model
         small = next((m for m in ("qwen3.5:0.8b", "qwen3.5:2b", "gemma4:e2b") if m in installed),
                      current)
-        return {"main": current, "fallback": current, "reviewer": current, "helper": small}
+        return {"main": current, "fallback": current, "reviewer": current, "helper": small,
+                "worker": current}
 
     def models_of(self, provider_id: str) -> Dict[str, Any]:
         """A provider's current models. It is contacted only once you have agreed to use it."""

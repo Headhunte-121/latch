@@ -13,6 +13,7 @@ import re
 import urllib.error
 import urllib.request
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 USER_AGENT = "Latch/0.3"
 # Errors that can end a connection part way through a reply.
@@ -53,6 +54,23 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 
 
 _opener = urllib.request.build_opener(_NoRedirects)
+
+
+def prefer_ipv4(url: str) -> str:
+    """
+    The address with "localhost" written as 127.0.0.1. Windows tries IPv6 first for
+    localhost, and when the server listens only on IPv4, as Ollama does by default, every
+    connection waits about two seconds before it falls back.
+    """
+    try:
+        parts = urlsplit(url)
+        if parts.hostname != "localhost":
+            return url
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return url
+    user = parts.netloc.rpartition("@")[0]
+    return urlunsplit(parts._replace(netloc=(f"{user}@" if user else "") + "127.0.0.1" + port))
 
 
 def key_problem(key: str, key_env: str) -> Optional[str]:

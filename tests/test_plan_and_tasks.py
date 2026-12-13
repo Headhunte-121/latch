@@ -2,6 +2,7 @@
 Plan mode (look, then say what would change) and the task list the agent keeps for longer
 work.
 """
+import json
 import sys
 
 import pytest
@@ -254,7 +255,8 @@ def test_an_unfinished_list_stays_and_is_repeated_to_the_model(chat):
     model = chat.model("Next.")
     chat.stream(prompt="carry on")
     assert tasks_of(chat) == [("Read", "done"), ("Change", "pending")]
-    assert "[x] Read\n[ ] Change" in system_prompt(model)
+    assert "[x] Read\n[ ] Change" in model.calls[0][0][-1]["content"]
+    assert "task list so far" not in system_prompt(model)  # the start stays the same
 
 
 def test_a_finished_list_is_dropped_when_the_next_request_starts(chat):
@@ -263,7 +265,7 @@ def test_a_finished_list_is_dropped_when_the_next_request_starts(chat):
     assert tasks_of(chat) == [("Read", "done")]  # still shown after the reply
     model = chat.model("Sure.")
     chat.stream(prompt="something else")
-    assert tasks_of(chat) == [] and "task list so far" not in system_prompt(model)
+    assert tasks_of(chat) == [] and "task list so far" not in json.dumps(model.calls[0][0])
 
 
 def test_a_message_sent_mid_task_keeps_a_finished_list(chat, folder):

@@ -66,6 +66,12 @@
 - The model is told it may call several tools in one reply, which keeps multi-file changes quick
 - Tested with `qwen3.5:4b`: a blocked rename now leads to a question, where it often led to a request to delete the file
 - Fixed: the Tools tab listed outdated built-in tools, and a long path made it scroll sideways
+- A worker job: the main model can hand reading jobs to another model with `ask_worker`
+- Much faster with Ollama on Windows: Latch now connects to 127.0.0.1, because `localhost` waited about two seconds on every call. The benchmark took 70 seconds instead of 230
+- While you type, a local model is loaded and reads the chat so far, so the reply starts sooner
+- Each model call records how long Ollama spent reading, writing and loading
+- The start of each request stays the same through a chat, so Ollama can reuse it after an approval too: the task list moved to the end, and the project map waits for files to be added, removed or renamed
+- Local context sizes of 64k and 128k can be chosen
 - Fixed: with many tools in one step, results could be trimmed before the model saw them
 - Fixed: a connection cut part way through a local reply is reported as a model error
 - Fixed: approvals made while a reply was finishing, tool calls stuck after a crash, and requests left approvable after clearing a chat
