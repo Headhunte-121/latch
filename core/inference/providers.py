@@ -34,6 +34,7 @@ class Provider:
     models: Tuple[str, ...] = ()  # suggestions; the first is the default
     context: int = 32768          # tokens of conversation Latch sends unless you choose
     own_temperature: bool = False  # whether Latch sets its low coding temperature
+    rpm: int = 0                  # max requests per minute shared across agents (0 = no limit)
     # The model suggested for each job: strong for main and reviewer, cheaper for the others.
     picks: Dict[str, str] = field(default_factory=dict)
 
@@ -87,6 +88,18 @@ PROVIDERS: Dict[str, Provider] = {p.id: p for p in (
              ("deepseek-flash", "deepseek-v4-pro"),
              picks=_picks("deepseek-v4-pro", "deepseek-flash", "deepseek-v4-pro",
                           "deepseek-flash")),
+    Provider("nvidia", "NVIDIA NIM",
+             "Free developer tier allows about 40 requests a minute (shared across concurrent "
+             "agents). Check NVIDIA's terms before sending private code.",
+             "https://integrate.api.nvidia.com/v1", "NVIDIA_API_KEY",
+             ("nvidia/llama-3.3-nemotron-super-49b-v1.5",
+              "qwen/qwen2.5-coder-32b-instruct",
+              "meta/llama-3.3-70b-instruct"),
+             rpm=40,
+             picks=_picks("nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                          "meta/llama-3.3-70b-instruct",
+                          "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                          "qwen/qwen2.5-coder-32b-instruct")),
     Provider("custom", "Your own server",
              "Any OpenAI-compatible server, set with LATCH_CUSTOM_URL (LM Studio, llama.cpp, "
              "vLLM). Your code goes to that address.",
@@ -161,12 +174,16 @@ def build_client(provider_id: str, model: str, num_ctx: int, key_file: Path, tem
     key = api_key(provider_id, key_file)
     if provider_id == "anthropic":
         return AnthropicClient(model, key, provider.key_env, num_ctx=num_ctx)
-    base, problem = provider.base_url, ""
+    base, problem, rpm = provider.base_url, "", provider.rpm
     if provider_id == "custom":
         base = custom_url()
         problem = url_problem(base) or ""
         base = prefer_ipv4(base)
+        try:
+            rpm = max(0, int(os.environ.get("LATCH_CUSTOM_RPM", "0")))
+        except ValueError:
+            rpm = 0
     return OpenAICompatibleClient(
         provider_id, base, model, key, provider.key_env, provider.label, num_ctx,
         temperature if provider.own_temperature else None,
-        needs_key=needs_key(provider_id), problem=problem)
+        needs_key=needs_key(provider_id), problem=problem, rpm=rpm)

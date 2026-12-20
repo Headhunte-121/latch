@@ -265,6 +265,19 @@ def _page_part(page: Page, start_line: int, max_tokens: int, names: List[str]) -
     return text
 
 
+# Many models know the edit tool by other argument names.
+_EDIT_NAMES = {"old_string": "old_text", "new_string": "new_text",
+               "old_str": "old_text", "new_str": "new_text"}
+
+
+def _with_edit_names(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    renamed = dict(arguments)
+    for other, ours in _EDIT_NAMES.items():
+        if other in renamed and ours not in renamed:
+            renamed[ours] = renamed.pop(other)
+    return renamed
+
+
 def _with_numbers(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Small models sometimes write a number as text."""
     number = arguments.get("number")
@@ -506,6 +519,8 @@ class ToolBox:
                 if not self.workspace:
                     return ToolOutcome("Error: no project folder is selected.", "error")
                 arguments = _with_booleans(BUILTIN_TOOLS[name]["parameters"], arguments)
+                if name == "edit_file":
+                    arguments = _with_edit_names(arguments)
                 problem = check_arguments(BUILTIN_TOOLS[name]["parameters"], arguments)
                 if problem:
                     return ToolOutcome(f"Error: {problem}", "error")

@@ -34,6 +34,7 @@ from core.browser import BROWSER_TOOLS, READ as BROWSER_READ, SCROLL as BROWSER_
 
 from .prompt import build_system_prompt, task_note, with_task_note
 from . import qa as testing
+from . import checking
 from . import steps as stepping
 from .summary import SUMMARY_TOKENS, summarize, with_notes
 from .tasks import drop_finished_tasks, session_tasks
@@ -267,7 +268,7 @@ class Agent:
             plan: Optional[str] = None,
             images: Optional[List[Dict[str, Any]]] = None, steps_first: bool = False,
             run_plan: Optional[List[str]] = None,
-            qa: bool = False) -> Iterator[Dict[str, Any]]:
+            qa: bool = False, verify: bool = False) -> Iterator[Dict[str, Any]]:
         """
         Handle a new user message, or start a plan the user approved, or else continue after
         approvals. The caller takes the chat out of plan mode before a plan is started.
@@ -284,6 +285,8 @@ class Agent:
                     row = self._save(db, session_id, "user", START_PLAN + plan, {"plan": True})
                 else:
                     meta = {"images": images} if images else {}
+                    if verify:
+                        meta["verify"] = True
                     files = attached_files(prompt, workspace, int(self.model.num_ctx * 0.3))
                     if files:
                         meta["attachments"] = files
@@ -467,6 +470,9 @@ class Agent:
                 if not calls:
                     if steps < limit and _has_queued(db, session_id):
                         continue  # the user said more while this was being written
+                    if workspace and permissions.applies_changes():
+                        if (yield from self._check_work(db, session_id, workspace, model)):
+                            continue  # there is something to fix
                     yield {"type": "done", "reason": "complete"}
                     return
 
@@ -558,6 +564,45 @@ class Agent:
                     self._save(db, session_id, "assistant", text, {"stopped": True})
             finally:
                 db.close()
+
+    def _check_work(self, db, session_id: str, workspace: Path, model):
+        """Test and review what was changed. True if the agent was told to fix something."""
+        rows = session_rows(db, session_id)
+        asked = next((r for r in reversed(rows) if r.role == "user" and (r.metadata_json or {}).get("verify")), None)
+        if asked is None or any(r.role == "user" and r.id > asked.id and not (r.metadata_json or {}).get("mid_task")
+                                for r in rows):
+            return False
+        changes = checking.changes_since(db, session_id, asked.created_at)
+        earlier = [r for r in rows if r.id > asked.id and (r.metadata_json or {}).get("check")]
+        last_change_id = changes[-1].id if changes else None
+        if earlier and (earlier[-1].metadata_json or {}).get("changes") == last_change_id:
+            yield {"type": "notice", "message": "Check: nothing was changed to fix it, so it stops here."}
+            return False
+        yield {"type": "notice", "message": "Checking the work: running the tests…"}
+        command, passed, tests = checking.run_tests(workspace)
+        if not changes:
+            if passed:
+                yield {"type": "notice", "message": "Tests passed."}
+                return False
+            yield {"type": "notice", "message": "Tests failed (even though no files were changed)."}
+            problems = ""
+        else:
+            yield {"type": "notice", "message": "Tests " + ("passed." if passed else "failed.") + " Reviewing the changes…"}
+            try:
+                problems = checking.review(self.worker or model, asked.content, changes, tests)
+            except ModelError as exc:
+                yield {"type": "notice", "message": f"The review could not run: {exc}"}
+                problems = ""
+        if passed and not problems:
+            yield {"type": "notice", "message": "Check passed."}
+            return False
+        if len(earlier) >= checking.MAX_ROUNDS:
+            yield {"type": "notice", "message": f"Still not right after {checking.MAX_ROUNDS} rounds of fixing."}
+            return False
+        row = self._save(db, session_id, "user", checking.feedback(command, passed, tests, problems),
+                         {"mid_task": True, "check": True, "changes": last_change_id})
+        yield {"type": "user", "queued": False, "message": serialize_message(row)}
+        return True
 
     def _start_qa(self, db, session_id: str, request: str, after: int):
         """Plan the test cases and set them running, with no approval in between."""

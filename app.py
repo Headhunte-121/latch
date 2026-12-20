@@ -13,6 +13,7 @@ import binascii
 import html
 import json
 import os
+import queue
 import re
 import secrets
 import sys
@@ -1428,6 +1429,7 @@ def start_agent_turn():
     start_plan = data.get("start_plan")
     steps_first = data.get("steps") is True  # split the message into steps first
     qa = data.get("qa") is True             # test a website on its own
+    verify = data.get("verify") is True     # test, review and fix what gets changed
     run_plan = data.get("run_plan")          # the steps as the user left them
     if run_plan is not None:
         try:
@@ -1497,7 +1499,8 @@ def start_agent_turn():
         worker=models_hub.client("worker"))
     new_message = None if resume or carry_on or start_plan or run_plan else prompt
     return sid, agent.run(sid, ws, new_message, plan=plan, images=images,
-                          steps_first=steps_first, run_plan=run_plan, qa=qa), release
+                          steps_first=steps_first, run_plan=run_plan, qa=qa,
+                          verify=verify), release
 
 
 def leave_plan_mode(db, sid: str, ws: Optional[Path], mode: str):
@@ -1548,6 +1551,119 @@ def chat_stream():
     response = Response(stream_with_context(lines()), mimetype="application/x-ndjson")
     response.headers["Cache-Control"] = "no-store"
     response.call_on_close(release)
+    return response
+
+
+@app.route("/api/coding_loop/run", methods=["POST"])
+def coding_loop_run():
+    """Stream progress and final report for an end-to-end coding loop run."""
+    data = request.get_json(silent=True) or {}
+    feature = str(data.get("feature") or "").strip()
+    language = str(data.get("language") or "python").strip().lower()
+    modular = bool(data.get("modular", False))
+    sid = get_current_session_id()
+    ws = get_session_workspace(sid)
+    if not ws:
+        return jsonify({"error": "Choose a project folder first."}), 400
+    if not feature:
+        return jsonify({"error": "feature is required."}), 400
+
+    from core.agent.coding_loop import CodingLoop, LoopConfig, normalize_language, run_wave_build
+    try:
+        lang = normalize_language(language)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    event_queue: "queue.Queue" = queue.Queue()
+    sentinel = object()
+
+    def make_main():
+        return models_hub.client("main")
+
+    def make_reviewer():
+        return models_hub.client("reviewer") or models_hub.client("main")
+
+    def make_reporter():
+        return models_hub.client("helper")
+
+    def runner_thread():
+        try:
+            cfg = LoopConfig(
+                max_tasks=int(data.get("max_tasks") or 6),
+                max_fix_rounds=int(data.get("max_fix_rounds") or 5),
+                run_lint=bool(data.get("run_lint", True)),
+                use_worktree=bool(data.get("use_worktree", True)),
+                allow_local=bool(data.get("allow_local", False)),
+            )
+            if modular:
+                wave = run_wave_build(
+                    workspace=ws,
+                    feature=feature,
+                    language=lang,
+                    model_factory=make_main,
+                    verifier_factory=make_reviewer,
+                    max_workers=int(data.get("max_workers") or 4),
+                    max_fix_rounds=int(data.get("max_fix_rounds") or 3),
+                    allow_local=bool(data.get("allow_local", False)),
+                    on_event=event_queue.put,
+                )
+                lines = [
+                    f"Wave build {'PASSED' if wave.passed else 'FAILED'} in {wave.total_seconds}s "
+                    f"({wave.total_api_calls} API calls, {wave.total_rate_wait_s}s wait)",
+                    f"Final suite: exit={wave.final_exit_code} {wave.final_counts.passed}/{wave.final_test_defs} passed",
+                    "",
+                ]
+                for m in wave.modules:
+                    lines.append(
+                        f"- {m.name}: {m.status.upper()} | calls={m.api_calls} | "
+                        f"{m.seconds}s | {m.counts.passed}/{m.test_defs} {m.error[:120]}"
+                    )
+                if wave.final_verifier_feedback:
+                    lines.extend(["", f"Verifier: {wave.final_verifier_feedback[:600]}"])
+                event_queue.put({
+                    "type": "report",
+                    "passed": wave.passed,
+                    "exit_code": wave.final_exit_code,
+                    "counts": wave.final_counts.to_dict(),
+                    "changed_files": wave.merged_files,
+                    "report_text": "\n".join(lines),
+                    "duration_s": wave.total_seconds,
+                })
+            else:
+                loop = CodingLoop(
+                    model_factory=make_main,
+                    verifier_factory=make_reviewer,
+                    reporter_factory=make_reporter,
+                    config=cfg,
+                    on_event=event_queue.put,
+                )
+                report = loop.run(ws, feature, lang)
+                event_queue.put({
+                    "type": "report",
+                    "passed": report.passed,
+                    "exit_code": report.final_exit_code,
+                    "counts": report.final_counts.to_dict(),
+                    "changed_files": report.changed_files,
+                    "report_text": report.report_text,
+                    "duration_s": report.duration_s,
+                })
+        except Exception as exc:
+            event_queue.put({"type": "error", "message": str(exc)})
+        finally:
+            event_queue.put(sentinel)
+
+    worker = threading.Thread(target=runner_thread, daemon=True)
+    worker.start()
+
+    def stream():
+        while True:
+            item = event_queue.get()
+            if item is sentinel:
+                break
+            yield json.dumps(item, ensure_ascii=False, default=str) + "\n"
+
+    response = Response(stream_with_context(stream()), mimetype="application/x-ndjson")
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 

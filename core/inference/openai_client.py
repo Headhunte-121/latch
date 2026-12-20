@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from .base import (STREAM_ERRORS, ModelError, ToolNames, key_problem, model_names, parse_arguments,
                    redact, request_stream, sse_data, stream_error)
+from .ratelimit import limiter_for
 
 # Google's documented value that skips the signature check for a call another model made.
 SKIP_SIGNATURE = "skip_thought_signature_validator"
@@ -28,7 +29,7 @@ class OpenAICompatibleClient:
     def __init__(self, provider: str, base_url: str, model: str, api_key: str = "",
                  key_env: str = "", label: str = "", num_ctx: int = 32768,
                  temperature: Optional[float] = None, timeout: int = 300, needs_key: bool = True,
-                 problem: str = ""):
+                 problem: str = "", rpm: int = 0):
         self.problem = problem  # a configuration mistake that stops every request
         self.provider = provider
         self.base_url = base_url.rstrip("/")
@@ -40,6 +41,8 @@ class OpenAICompatibleClient:
         self.temperature = temperature  # None leaves the provider's default
         self.timeout = timeout
         self.needs_key = needs_key
+        self.rpm = max(0, int(rpm))
+        self._limiter = limiter_for(f"{provider}:{self.base_url}", self.rpm) if self.rpm > 0 else None
 
     @property
     def ready(self) -> bool:
@@ -83,6 +86,8 @@ class OpenAICompatibleClient:
 
     def _open(self, headers: Dict[str, str], payload: Dict[str, Any]):
         while True:
+            if self._limiter is not None:
+                self._limiter.acquire()
             try:
                 return request_stream(f"{self.base_url}/chat/completions", headers, payload,
                                       self.timeout, self.label, self.api_key)
