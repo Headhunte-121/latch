@@ -58,7 +58,11 @@
 - The benchmark never approves a web request
 - The model can ask to delete or rename a file, and both can be undone; deleting always asks
 - Files can be listed by name pattern, and searched by regular expression or within some files
-- A reply pauses after 25 steps instead of stopping after 12, with a Continue button; `LATCH_MAX_STEPS` changes the number
+- QA testing on its own: plans test cases, runs them without approvals, re-checks failures and writes a report with screenshots\n- Step by step: a long job is planned as steps you can edit, and each runs with a fresh, small context
+- Browser tools: with a test browser on a debugging port, the agent opens pages, clicks, types and sees screenshots; it is told when it goes in circles
+- The task list note now names the next task
+- A reply pauses after 200 steps instead of stopping after 12, with a Continue button; `LATCH_MAX_STEPS` changes the number
+- In a long task, the oldest steps are left out ten at a time when they no longer fit the context window
 - A change that creates a file is refused if a file has appeared there meanwhile
 - Plain delete and rename commands are turned back to the file tools, which can be undone
 - After a rename the model is shown what still uses the old name
@@ -72,6 +76,9 @@
 - Each model call records how long Ollama spent reading, writing and loading
 - The start of each request stays the same through a chat, so Ollama can reuse it after an approval too: the task list moved to the end, and the project map waits for files to be added, removed or renamed
 - Local context sizes of 64k and 128k can be chosen
+- Every request needs an access code made at each start; Latch prints a link with it and opens the browser (`--no-browser` to only print it)
+- A whole drive, the home folder and system folders can no longer be chosen as project folders
+- The page's libraries come with Latch, so formatting works offline and nothing is loaded from a CDN
 - Fixed: with many tools in one step, results could be trimmed before the model saw them
 - Fixed: a connection cut part way through a local reply is reported as a model error
 - Fixed: approvals made while a reply was finishing, tool calls stuck after a crash, and requests left approvable after clearing a chat

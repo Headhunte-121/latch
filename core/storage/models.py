@@ -34,6 +34,7 @@ class SessionModel(Base):
     workspace = Column(Text, nullable=True)
     permission_mode = Column(String(16), nullable=True)  # "edits", "plan", or empty to ask
     task_list = Column(JSON, nullable=True)  # the agent's to-do list for this chat
+    step_run = Column(JSON, nullable=True)   # a job being done step by step
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(
         DateTime,
@@ -287,6 +288,9 @@ def init_db(engine):
                 conn.commit()
             if cols and "task_list" not in cols:
                 conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN task_list JSON")
+                conn.commit()
+            if cols and "step_run" not in cols:
+                conn.exec_driver_sql("ALTER TABLE sessions ADD COLUMN step_run JSON")
                 conn.commit()
         except Exception:
             pass

@@ -10,23 +10,27 @@ Provides:
 import atexit
 import base64
 import binascii
+import html
 import json
 import os
+import re
 import secrets
 import sys
 import subprocess
 import threading
 import uuid
+import webbrowser
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
 from sqlalchemy.exc import IntegrityError
-from flask import (
+from flask import (send_from_directory,
     Flask,
     Response,
     abort,
+    redirect,
     render_template,
     request,
     jsonify,
@@ -68,6 +72,8 @@ try:
     from .core.inference import ModelError, ModelHub, OllamaClient, SettingsError
     from .core.inference.providers import is_cloud, read_key_file
     from .core import web as web_core
+    from .core import browser as browser_core
+    from .core import devices as device_core
 except (ImportError, ValueError):
     from core.context.mcp import MCPRegistry
     from core.context.context_accounting import ContextAccountant
@@ -76,6 +82,8 @@ except (ImportError, ValueError):
     from core.inference import ModelError, ModelHub, OllamaClient, SettingsError
     from core.inference.providers import is_cloud, read_key_file
     from core import web as web_core
+    from core import browser as browser_core
+    from core import devices as device_core
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024  # the largest request: one image
@@ -129,6 +137,8 @@ def named_value(name: str) -> Optional[str]:
 commands_enabled = switched_on("LATCH_COMMANDS")
 # It may ask to read web pages and, with a search key, to search. LATCH_WEB=off removes this.
 web_access = web_core.Web(keys=named_value) if switched_on("LATCH_WEB") else None
+# Used only while a browser with a debugging port is running on this computer.
+browser_access = device_core.Devices() if switched_on("LATCH_BROWSER") else None
 
 MAX_REASON_CHARS = 2000  # what the user may say when rejecting a request
 MAX_QUEUED = 20          # messages that may wait while the agent works
@@ -138,10 +148,23 @@ MAX_QUEUED_CHARS = 20_000
 global_context_accountant = ContextAccountant(max_context_budget=model_client.num_ctx)
 
 # ---------------------------------------------------------------------------
-# Request origin guard
+# Request origin guard and access code
 # ---------------------------------------------------------------------------
-# The API has no login, so only accept requests addressed to this machine. This
-# blocks DNS rebinding (foreign Host) and cross-site requests (foreign Origin).
+# Only accept requests addressed to this machine. This blocks DNS rebinding (foreign
+# Host) and cross-site requests (foreign Origin).
+#
+# Each launch also makes a new access code. The link Latch prints carries it; opening
+# that link stores it in a cookie the page cannot read, and every request must carry it.
+# Another program on this computer can no longer use the API just by knowing the port.
+LAUNCH_TOKEN: Optional[str] = secrets.token_urlsafe(24)
+ACCESS_COOKIE = "latch_access"
+LOCKED_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Latch</title>
+<style>body{font:16px system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 16px;
+background:#17181c;color:#e6e6e6}code{background:#2a2c33;padding:2px 5px;border-radius:4px}
+</style></head><body><h1>Latch</h1><p>Open Latch with the link shown in the window where it
+is running. It looks like <code>http://127.0.0.1:8080/?token=...</code></p>
+<p>A new link is made each time Latch starts.</p></body></html>"""
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
 ALLOWED_HOSTS.update(
     h.strip().lower() for h in os.environ.get("AGENT_ALLOWED_HOSTS", "").split(",") if h.strip()
@@ -161,6 +184,32 @@ def reject_foreign_requests():
     origin = request.headers.get("Origin")
     if origin is not None and urlsplit(origin).netloc.lower() != request.host.lower():
         return jsonify({"error": "Cross-origin request blocked"}), 403
+    return check_access_code()
+
+
+def _is_access_code(value: Optional[str]) -> bool:
+    return bool(value) and secrets.compare_digest(value.encode(), LAUNCH_TOKEN.encode())
+
+
+def check_access_code():
+    if LAUNCH_TOKEN is None:  # only when Latch is used inside its own process
+        return None
+    offered = request.args.get("token")
+    if offered is not None and request.path == "/" and request.method == "GET":
+        if not _is_access_code(offered):
+            return LOCKED_PAGE, 403, {"Content-Type": "text/html; charset=utf-8"}
+        # Keep the code out of the address bar and history.
+        response = redirect("/")
+        response.set_cookie(ACCESS_COOKIE, LAUNCH_TOKEN, httponly=True, samesite="Strict",
+                            path="/")
+        return response
+    if _is_access_code(request.cookies.get(ACCESS_COOKIE)) or _is_access_code(
+            request.headers.get("X-Latch-Token")):
+        return None
+    if request.path == "/":
+        page = LOCKED_PAGE.replace("127.0.0.1:8080", html.escape(request.host))
+        return page, 401, {"Content-Type": "text/html; charset=utf-8"}
+    return jsonify({"error": "Open Latch with the link shown in its window"}), 401
 
 
 # Initialize database schema
@@ -230,9 +279,11 @@ def get_session_workspace(session_id: str) -> Optional[Path]:
         sess = db.query(SessionModel).filter(SessionModel.session_id == session_id).first()
         if sess and sess.workspace:
             try:
-                return validate_workspace(sess.workspace)
+                folder = validate_workspace(sess.workspace)
             except Exception:
                 return None
+            # Chosen before such folders were refused: treat the chat as having none.
+            return None if agent_core.broad_folder_problem(folder) else folder
         return None
     finally:
         db.close()
@@ -251,8 +302,9 @@ def index():
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
         f"script-src 'nonce-{nonce}'; "
-        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-        "font-src https://cdn.jsdelivr.net data:; img-src 'self' data:; connect-src 'self'; "
+        # Everything the page uses is served by Latch itself, so it works offline.
+        "style-src 'self' 'unsafe-inline'; "
+        "font-src 'self' data:; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     )
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -363,6 +415,11 @@ def set_workspace():
         ws_path = validate_workspace(raw_path)
     except (FileNotFoundError, NotADirectoryError, ValueError) as err:
         return jsonify({"error": str(err)}), 400
+    # The model could reach everything in it, including other projects and your settings.
+    problem = agent_core.broad_folder_problem(ws_path)
+    if problem:
+        return jsonify({"error": f"Latch does not work in this folder: {problem}. Choose the "
+                                 "folder of one project."}), 400
 
     sid = get_current_session_id()
     db = SessionLocal()
@@ -649,7 +706,8 @@ def builtin_tools(sid: str, ws: Optional[Path]) -> list:
         db.close()
     specs = agent_core.builtin_specs(ws, commands_enabled, planning,
                                      web_access.tools() if web_access else [],
-                                     worker=models_hub.client("worker") is not None)
+                                     worker=models_hub.client("worker") is not None,
+                                     browser=bool(browser_access and browser_access.available()))
     return [(spec["function"]["name"], spec["function"]["description"],
              spec["function"]["parameters"]) for spec in specs]
 
@@ -931,6 +989,18 @@ def decide_mcp_call(call_id: int):
                     text, worked = "Web access is turned off or not set up", False
             except Exception as err:  # never leave a claimed call stuck in RUNNING
                 app.logger.exception("Web request failed")
+                text, worked = f"The tool could not run: {type(err).__name__}", False
+            finish_call(db, call, text, not worked)
+        elif call.tool in browser_core.BROWSER_TOOLS:
+            try:
+                if browser_access:
+                    limit = agent_core.result_limit_for(models_hub.client("main").num_ctx)
+                    text, worked = agent_core.browser_result(
+                        browser_access, sid, call.tool, call.arguments, limit)
+                else:
+                    text, worked = "The browser tools are turned off", False
+            except Exception as err:  # never leave a claimed call stuck in RUNNING
+                app.logger.exception("Browser action failed")
                 text, worked = f"The tool could not run: {type(err).__name__}", False
             finish_call(db, call, text, not worked)
         elif not is_command:
@@ -1356,11 +1426,19 @@ def start_agent_turn():
     carry_on = data.get("continue") is True  # go on after pausing at the step limit
     # "ask" or "edits": carry out the plan the chat ends with, in that mode.
     start_plan = data.get("start_plan")
+    steps_first = data.get("steps") is True  # split the message into steps first
+    qa = data.get("qa") is True             # test a website on its own
+    run_plan = data.get("run_plan")          # the steps as the user left them
+    if run_plan is not None:
+        try:
+            run_plan = agent_core.clean_steps(run_plan)
+        except ValueError as err:
+            return jsonify({"error": str(err)}), 400
     if start_plan is not None and start_plan not in (agent_core.ASK, agent_core.EDITS):
         return jsonify({"error": "start_plan must be 'ask' or 'edits'"}), 400
     prompt = (data.get("prompt") or "").strip()
     wanted = data.get("images")  # ids of images added with /api/images
-    if not prompt and not resume and not carry_on and not start_plan and not wanted:
+    if not (prompt or resume or carry_on or start_plan or wanted or run_plan):
         return jsonify({"error": "Empty prompt"}), 400
 
     sid = get_current_session_id()
@@ -1409,15 +1487,17 @@ def start_agent_turn():
         if not ready:
             release()
             return jsonify({"error": "There is nothing to continue"}), 400
-    else:
+    elif run_plan is None:
         title_new_chat(sid, prompt or "Image")
     agent = agent_core.Agent(
         models_hub.client("main"), mcp_manager, SessionLocal, commands=commands_enabled,
         fallback=models_hub.client("fallback"), helper=models_hub.client("helper"),
         start_command=start_allowed_command if commands_enabled else None, web=web_access,
+        browser=browser_access,
         worker=models_hub.client("worker"))
-    new_message = None if resume or carry_on or start_plan else prompt
-    return sid, agent.run(sid, ws, new_message, plan=plan, images=images), release
+    new_message = None if resume or carry_on or start_plan or run_plan else prompt
+    return sid, agent.run(sid, ws, new_message, plan=plan, images=images,
+                          steps_first=steps_first, run_plan=run_plan, qa=qa), release
 
 
 def leave_plan_mode(db, sid: str, ws: Optional[Path], mode: str):
@@ -1494,7 +1574,8 @@ def warm_chat():
     def work():
         try:
             agent_core.Agent(main, mcp_manager, SessionLocal, commands=commands_enabled,
-                             web=web_access, worker=models_hub.client("worker")).warm(sid, ws)
+                             web=web_access, worker=models_hub.client("worker"),
+                             browser=browser_access).warm(sid, ws)
         except Exception:  # only a head start: the real request reports any problem
             app.logger.debug("Preparing the model failed", exc_info=True)
         finally:
@@ -1607,6 +1688,15 @@ def remove_queued_message(message_id: int):
 @app.errorhandler(413)
 def too_large(_error):
     return jsonify({"error": "That is too large to send"}), 413
+
+
+@app.route("/api/qa/<run_id>/<name>", methods=["GET"])
+def qa_file(run_id: str, name: str):
+    """A QA report or one of its screenshots."""
+    if not (re.fullmatch(r"[0-9a-f-]{10,40}", run_id) and re.fullmatch(r"report\.md|case-\d+\.jpg", name)):
+        return jsonify({"error": "Not found"}), 404
+    kind = "text/plain; charset=utf-8" if name.endswith(".md") else "image/jpeg"
+    return send_from_directory(DB_PATH.parent / "reports" / run_id, name, mimetype=kind)
 
 
 @app.route("/api/images", methods=["POST"])
@@ -1782,6 +1872,7 @@ def clear_history():
         permissions = agent_core.Permissions(db, sid, get_session_workspace(sid))
         if permissions.read_web() and permissions.mode() == agent_core.EDITS:
             set_mode(db, sid, agent_core.ASK)
+        db.query(SessionModel).filter(SessionModel.session_id == sid).update({"step_run": None})
         for model in (ChatMessage, QueuedMessage, ImageAttachment):
             db.query(model).filter(model.session_id == sid).delete()
         agent_core.save_tasks(db, sid, [])
@@ -1804,6 +1895,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Latch web app")
     parser.add_argument("--host", default=HOST, help=f"Host interface to bind (default: {HOST})")
     parser.add_argument("--port", type=int, default=PORT, help=f"Port to bind (default: {PORT})")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="Only print the link to open, without opening a browser")
     cli_args = parser.parse_args()
 
     if cli_args.host not in ("0.0.0.0", "::"):
@@ -1811,6 +1904,12 @@ if __name__ == "__main__":
 
     STATE_DIR = Path(__file__).parent / "state"
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    display_host = "localhost" if cli_args.host in ("0.0.0.0", "127.0.0.1") else cli_args.host
-    print(f"Latch starting on http://{display_host}:{cli_args.port} (bound to {cli_args.host}:{cli_args.port}) ...")
+    display_host = "127.0.0.1" if cli_args.host in ("0.0.0.0", "127.0.0.1") else cli_args.host
+    if ":" in display_host:
+        display_host = f"[{display_host}]"
+    link = f"http://{display_host}:{cli_args.port}/?token={LAUNCH_TOKEN}"
+    print(f"Latch is starting (bound to {cli_args.host}:{cli_args.port}).")
+    print(f"Open it with this link, which works until Latch stops:\n\n    {link}\n")
+    if not cli_args.no_browser:
+        threading.Timer(1.5, webbrowser.open, (link,)).start()
     app.run(host=cli_args.host, port=cli_args.port, debug=False, use_reloader=False)

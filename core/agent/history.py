@@ -16,6 +16,7 @@ from .images import without_images
 
 CHARS_PER_TOKEN = 3.6
 KEEP_RECENT_RESULTS = 3
+DROP_STEPS_TOGETHER = 10    # old steps of a long task are left out ten at a time
 MAX_RESULT_TOKENS = 12000  # one tool result, however large the window
 IMAGE_TOKENS = 1500        # a rough cost for one image, which the page shrinks first
 OLD_IMAGE = "[An image was attached here; it is left out to save space.]"
@@ -156,9 +157,34 @@ def _shrink_arguments(message: Dict[str, Any]) -> Dict[str, Any]:
     return {**message, "tool_calls": calls}
 
 
+def _without_old_steps(messages: List[Dict[str, Any]], budget: int) -> Tuple[List[Dict[str, Any]], int]:
+    """Leave out the oldest steps of a long task, keeping the request and the latest steps.
+
+    A step is a reply from the model with everything that answers it, so each tool call
+    keeps its results.
+    """
+    current = max((i for i, m in enumerate(messages)
+                   if m["role"] == "user" and not m.get("follow_up")), default=0)
+    steps = [i for i in range(current + 1, len(messages)) if messages[i]["role"] == "assistant"]
+    if len(steps) <= KEEP_RECENT_RESULTS:
+        return messages, 0
+    over = _total(messages) - budget + 40          # 40: room for the note
+    cut, removed = 0, 0
+    while removed < over and cut < len(steps) - KEEP_RECENT_RESULTS:
+        removed += _total(messages[steps[cut]:steps[cut + 1]])
+        cut += 1
+    # Whole blocks, so the start of the prompt stays the same for several steps and is reused.
+    cut = min(-(-cut // DROP_STEPS_TOGETHER) * DROP_STEPS_TOGETHER, len(steps) - KEEP_RECENT_RESULTS)
+    request = messages[current]
+    note = (f"\n\n[{cut} earlier steps of this task were left out to save space. "
+            "Check the task list and the files for what is already done.]")
+    return (messages[:current] + [{**request, "content": request.get("content", "") + note}]
+            + messages[steps[cut]:]), cut
+
+
 def fit_to_budget(messages: List[Dict[str, Any]], budget: int) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     """Return messages whose estimated size is within `budget` tokens, plus what was cut."""
-    info = {"shortened_results": 0, "dropped_turns": 0}
+    info = {"shortened_results": 0, "dropped_turns": 0, "dropped_steps": 0}
     messages = list(messages)
 
     if _total(messages) > budget:
@@ -188,6 +214,9 @@ def fit_to_budget(messages: List[Dict[str, Any]], budget: int) -> Tuple[List[Dic
             break
         messages = messages[starts[1]:]
         info["dropped_turns"] += 1
+
+    if _total(messages) > budget:
+        messages, info["dropped_steps"] = _without_old_steps(messages, budget)
 
     while _total(messages) > budget:
         index, size = max(

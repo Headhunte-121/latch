@@ -3,10 +3,12 @@ What the agent can do on the web: read a public page, and search if a search ser
 set up. Whether a request may be made is decided by the agent's permissions, not here.
 """
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from urllib.parse import parse_qsl, urlsplit
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from .transport import Moved, WebError, fetch, parse_address
@@ -34,6 +36,20 @@ def site_of(url: str) -> str:
     return parse_address(url).host.removeprefix("www.")
 
 
+_SEARCH_SITES = re.compile(
+    r"(^|\.)(google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.yahoo\.com|yandex\.[a-z]+|"
+    r"baidu\.com|search\.brave\.com|startpage\.com|ecosia\.org)$")
+
+
+def _search_page(url: str) -> bool:
+    """Whether an address is a search engine's results, which come back as a block page."""
+    parts = urlsplit(url)
+    if not _SEARCH_SITES.search((parts.hostname or "").lower()):
+        return False
+    asked = {key.lower() for key, _ in parse_qsl(parts.query)}
+    return "search" in parts.path.lower() or parts.path in ("/s", "/html", "/html/") \
+        or bool(asked & {"q", "wd", "text", "p", "query"})
+
 class Web:
     def __init__(self, keys: Callable[[str], Optional[str]] = os.environ.get,
                  fetcher=fetch, searcher=ask_service):
@@ -57,6 +73,13 @@ class Web:
         """
         if name == WEB_FETCH:
             ready: Dict[str, Any] = {"url": parse_address(arguments["url"]).url}
+            if _search_page(ready["url"]):
+                raise WebError(
+                    "Search engine result pages cannot be read. Use web_search instead."
+                    if self.search_service() else
+                    "Search engine result pages cannot be read, and no search service is set "
+                    "up. Fetch a page whose address you know, or tell the user you cannot "
+                    "search the web.")
             if arguments.get("start_line", 1) > 1:
                 ready["start_line"] = arguments["start_line"]
             return ready

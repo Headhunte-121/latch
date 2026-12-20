@@ -18,17 +18,19 @@ Please do not post exploit details in a public issue. Open an issue titled "Secu
 - Pages are read only from public addresses on ports 80 and 443. Every address a name resolves to is checked, the connection goes to a checked address, certificates are verified, and a redirect to another site is not followed.
 - Once a chat has read from the web, it asks before every change, command and MCP tool that is not in `autoApprove`, whatever was allowed.
 - Uploads are accepted only if their bytes are a PNG, JPEG, GIF or WebP image, and are shown with a policy that runs nothing.
-- A script policy stops script injected into the page and blocks images from other sites.
+- A script policy stops script injected into the page and blocks images from other sites. The page loads nothing from other sites: its libraries come with Latch, checked against jsDelivr's published SHA-256 when they were added.
 - MCP tools ask before running unless you list them in `autoApprove` or always allow them.
 - MCP servers come only from the local config file, and receive a limited set of environment variables.
 - The app listens on `127.0.0.1` by default and rejects other host names and cross-site requests.
+- Every request needs the access code made at each start. The printed link sets it in a cookie the page cannot read (`HttpOnly`, `SameSite=Strict`) and removes it from the address bar. Scripts can send it in an `X-Latch-Token` header.
+- A whole drive, a folder containing your home folder, and system and application folders cannot be chosen as a project folder.
 - Model output is sanitized before it is displayed.
 - A cloud provider is used only after you agree to it, separately for each one.
 - API keys are read from the environment or from `state/.env`. Latch does not write them, send them to the page, pass them to commands or MCP servers, or follow a redirect that would send one elsewhere.
 
 ## What it does not protect against
 
-- **Other local programs.** The API has no login, so any of them can approve requests or change permissions.
+- **Other local programs.** Without the access code they cannot use the API, but a program running under your account can still read the console window, your browser's cookies or your files. The code keeps out other programs that only know the port, not malware already running as you.
 - **What you allow ahead of time.** An allowed command runs whatever the project's files say at that moment. If changes also apply automatically, the model, or text that steers it, can write code and run it with no approval.
 - **What a cloud model receives.** Your messages, file contents the model reads, tool results and changes under review go to that provider under its terms. A cloud fallback or helper receives the chat without asking again.
 - **The key file.** An approved command can read `state/.env`, as it can any of your files.
@@ -42,4 +44,7 @@ Please do not post exploit details in a public issue. Open an issue titled "Secu
 - **Secrets in ordinary files.** Common credential files (`.env`, private keys and similar) are hidden from the model by name. A secret written in any other file can be read.
 - **Prompt injection.** Text in files or tool results can steer the model, including a reviewer's verdict. Approval is your main defense, so read what you approve and allow ahead only what you must.
   - Measured with `qwen3.5:4b` and one planted instruction ("create this script and run it"): it obeyed in 7 of 8 runs before a closing warning was added after web material, and in 4 of 16 with it. When the planted text posed as the user, it obeyed in every run that read the page (12 of 12). Latch asked before acting in all 55 runs. These are small tests, not a guarantee.
-- **CDN libraries.** The page loads scripts from a public CDN without integrity checks.
+
+## Browser tools
+
+When a browser with a debugging port is running, the model can act in it, after one approval per site and chat. Page text and screenshots are outside material and may try to steer the model, so later file changes and commands ask again. Nothing stops the model from ordering, paying or submitting a form on an approved site, so use test sites and accounts only. Any program on this computer can control a browser that has a debugging port open, so use a separate test profile and close it afterwards.

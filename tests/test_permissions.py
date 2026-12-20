@@ -224,11 +224,10 @@ def test_folders_that_always_ask():
         assert broad_folder_problem(Path(os.environ["APPDATA"]))
 
 
-def test_the_home_folder_cannot_apply_changes(chat):
-    chat.choose(Path.home())
-    refused = chat.post("/api/permissions", mode="edits")
+def test_the_home_folder_cannot_be_a_project(chat, folder):
+    refused = chat.choose(Path.home())
     assert refused.status_code == 400 and "home folder" in refused.get_json()["error"]
-    assert "home folder" in chat.permissions()["edits_problem"]
+    assert chat.get("/api/session/info").get_json()["workspace"] == str(folder)
 
 
 def test_the_mode_belongs_to_the_chat_and_its_folder(chat, folder):

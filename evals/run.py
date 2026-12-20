@@ -121,6 +121,7 @@ def main() -> int:
     os.environ["LATCH_COMMANDS"] = "off"                    # nothing is executed unattended
     os.environ.setdefault("LATCH_KEYS_FILE", str(ROOT / "state" / ".env"))  # your keys
     import app as latch  # noqa: E402
+    latch.LAUNCH_TOKEN = None  # requests here never leave this process
 
     try:
         main_model = choose_model(latch, options.provider, options.model)

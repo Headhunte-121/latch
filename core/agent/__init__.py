@@ -8,9 +8,11 @@ from .permissions import (ASK, COMMAND, EDITS, MODES, PLAN, SEARCH, SITE, TOOL, 
 from .prompt import build_system_prompt
 from .review import review_change
 from .tasks import save_tasks, session_tasks
+from .steps import clean_steps
 from .tools import (BUILTIN_TOOLS, RUN_COMMAND, ToolBox, builtin_specs, call_summary,
                     create_proposal, current_content, names_in_message, proposal_summary,
-                    result_limit_for, web_result)
+                    result_limit_for, web_result,
+                    browser_result)
 from .images import MAX_IMAGE_BYTES, delete_unused_image, image_refs, load_image, save_image
 from .fileops import (ChangedSince, apply_change, digest, result_for_model, text_for,
                       undo_change)
@@ -23,7 +25,7 @@ __all__ = [
     "report", "review_change", "save_review", "CommandRun", "latest_request",
     "queued_messages", "Permissions", "broad_folder_problem", "MODES", "COMMAND", "TOOL",
     "ASK", "EDITS", "PLAN", "plan_to_start", "save_tasks", "session_tasks",
-    "SEARCH", "SITE", "result_limit_for", "web_result", "names_in_message", "MAX_IMAGE_BYTES",
+    "SEARCH", "SITE", "result_limit_for", "web_result", "browser_result", "clean_steps", "names_in_message", "MAX_IMAGE_BYTES",
     "delete_unused_image",
     "image_refs", "load_image", "save_image",
     "ChangedSince", "apply_change", "digest", "text_for", "undo_change",

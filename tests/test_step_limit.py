@@ -123,8 +123,26 @@ def test_odd_limits(monkeypatch, value, expected):
 def test_a_full_run_stays_within_a_small_context_window(chat):
     """Every step reads a long file: older results make room, so each request still fits."""
     model = chat.model(*reads(loop.MAX_STEPS))
-    assert done(chat.stream(prompt="read every part"))["steps"] == loop.MAX_STEPS == 25
+    assert done(chat.stream(prompt="read every part"))["steps"] == loop.MAX_STEPS == 200
     for messages, tools in model.calls:
         used = sum(message_tokens(m) for m in messages) + len(json.dumps(tools)) / 3.6
         assert used < model.num_ctx * 0.85
-    assert model.calls[-1][0][1]["content"] == "read every part"  # the request is still there
+    request = model.calls[-1][0][1]["content"]
+    assert request.startswith("read every part")  # the request is still there
+    assert "earlier steps of this task were left out" in request
+
+
+def test_old_steps_leave_together_and_keep_each_call_with_its_results():
+    from core.agent.history import DROP_STEPS_TOGETHER, KEEP_RECENT_RESULTS, fit_to_budget
+    messages = [{"role": "system", "content": "rules"}, {"role": "user", "content": "do it"}]
+    for n in range(30):
+        messages += [{"role": "assistant", "content": "",
+                      "tool_calls": [{"function": {"name": "read_file", "arguments": {"path": f"f{n}"}}}]},
+                     {"role": "tool", "tool_name": "read_file", "content": f"text {n} " * 40}]
+    fitted, info = fit_to_budget(messages, 2500)
+    assert info["dropped_steps"] % DROP_STEPS_TOGETHER == 0 and info["dropped_steps"] > 0
+    assert fitted[1]["content"].startswith("do it")
+    rest = fitted[2:]
+    assert len(rest) == 2 * (30 - info["dropped_steps"]) >= 2 * KEEP_RECENT_RESULTS
+    assert all(a["role"] == "assistant" and b["role"] == "tool" for a, b in zip(rest[::2], rest[1::2]))
+    assert fitted[-1]["content"] == messages[-1]["content"]

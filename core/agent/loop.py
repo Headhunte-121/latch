@@ -30,12 +30,19 @@ from .history import (estimate_correction, estimate_tokens, fit_to_budget, messa
 from .images import has_images, with_image_data, without_images
 from .mentions import attached_files
 from .permissions import Permissions
+from core.browser import BROWSER_TOOLS, READ as BROWSER_READ, SCROLL as BROWSER_SCROLL, screen_message
+
 from .prompt import build_system_prompt, task_note, with_task_note
+from . import qa as testing
+from . import steps as stepping
 from .summary import SUMMARY_TOKENS, summarize, with_notes
 from .tasks import drop_finished_tasks, session_tasks
 from .tools import BUILTIN_TOOLS, UPDATE_TASKS, ToolBox, names_in_message, result_limit_for
 
-MAX_STEPS = 25             # replies in one go, unless LATCH_MAX_STEPS says otherwise
+MAX_BROWSER_REPEATS = 5    # the same browser action on the same page before a reply stops
+GOING_IN_CIRCLES = ("Not done: you have already made this exact action on this page. Do something "
+                    "different, such as the next item on your list.")
+MAX_STEPS = 200            # replies in one go, unless LATCH_MAX_STEPS says otherwise
 MAX_LIST_STEPS = 6         # replies that only update the task list and cost no step
 # What the model is told when the user starts a plan. It repeats the plan, so the plan
 # survives when the planning messages no longer fit.
@@ -79,6 +86,16 @@ def _identity(model) -> tuple:
 
 def _result_limit(model) -> int:
     return result_limit_for(model.num_ctx)
+
+
+def _used_browser(messages: List[Dict[str, Any]]) -> bool:
+    """Whether the latest step used the browser, so its screen is worth showing."""
+    for message in reversed(messages):
+        if message.get("tool_calls"):
+            return False
+        if message["role"] == "tool" and message.get("tool_name") in BROWSER_TOOLS:
+            return True
+    return False
 
 
 def _refused_images(error: ModelError) -> bool:
@@ -198,7 +215,7 @@ def can_resume(db, session_id: str) -> bool:
 
 class Agent:
     def __init__(self, model, mcp_manager, session_factory, commands: bool = True,
-                 fallback=None, helper=None, sleep=time.sleep, start_command=None, web=None,
+                 fallback=None, helper=None, sleep=time.sleep, start_command=None, web=None, browser=None,
                  worker=None):
         self.model = model
         self.mcp = mcp_manager
@@ -210,6 +227,7 @@ class Agent:
         # start_command(db, call_id, workspace) runs an allowed command and returns it, or
         # None if it could not start. Without it, every command waits for approval.
         self.start_command = start_command
+        self.browser = browser
         self.web = web            # reads pages and searches; None leaves those tools out
         self.worker = worker      # takes reading jobs from the model; None leaves it out
 
@@ -226,8 +244,14 @@ class Agent:
             yield {"type": "waiting", "seconds": left}
             self.sleep(1)
 
-    def _conversation(self, db, session_id: str, budget: int):
+    def _conversation(self, db, session_id: str, budget: int, run=None):
         """The messages that fit in `budget` tokens, and what had to be cut."""
+        if run:  # step by step: only the request, the notes and this step's messages
+            rows = [r for r in session_rows(db, session_id) if r.id > run["after"]]
+            at = self.browser.current_url() if self.browser and self.browser.available() else ""
+            messages, trimmed = fit_to_budget(
+                [stepping.step_message(run, at), *to_messages(rows)], budget)
+            return messages, trimmed
         history = to_messages(session_rows(db, session_id))
         messages, trimmed = fit_to_budget(history, budget)
         if trimmed["dropped_turns"] and self.helper and getattr(self.helper, "ready", True):
@@ -241,7 +265,9 @@ class Agent:
 
     def run(self, session_id: str, workspace: Optional[Path], prompt: Optional[str] = None,
             plan: Optional[str] = None,
-            images: Optional[List[Dict[str, Any]]] = None) -> Iterator[Dict[str, Any]]:
+            images: Optional[List[Dict[str, Any]]] = None, steps_first: bool = False,
+            run_plan: Optional[List[str]] = None,
+            qa: bool = False) -> Iterator[Dict[str, Any]]:
         """
         Handle a new user message, or start a plan the user approved, or else continue after
         approvals. The caller takes the chat out of plan mode before a plan is started.
@@ -263,6 +289,24 @@ class Agent:
                         meta["attachments"] = files
                     row = self._save(db, session_id, "user", prompt, meta or None)
                 yield {"type": "user", "message": serialize_message(row)}
+                stepping.save(db, session_id, None)  # a new message ends any earlier run
+                if qa:
+                    if not (yield from self._start_qa(db, session_id, prompt, row.id)):
+                        return
+                elif steps_first:
+                    yield from self._plan_steps(db, session_id, prompt)
+                    return
+            elif run_plan is not None:
+                drop_finished_tasks(db, session_id)
+                planned = stepping.load(db, session_id)
+                goal = (planned or {}).get("goal") or latest_request(session_rows(db, session_id))
+                row = self._save(db, session_id, "user", "Run these steps:\n" + "\n".join(
+                    f"{n}. {title}" for n, title in enumerate(run_plan, 1)))
+                yield {"type": "user", "message": serialize_message(row)}
+                planned = stepping.new_run(goal, run_plan)
+                planned.update(phase="running", after=row.id)
+                stepping.save(db, session_id, planned)
+                yield {"type": "tasks", "tasks": stepping.task_list(planned)}
 
             model = self.model  # replaced by the fallback if this one cannot reply
             permissions, toolbox, specs, system = self._setup(db, session_id, workspace, model)
@@ -275,18 +319,29 @@ class Agent:
             limit = step_limit()
             steps, list_steps = 0, 0
             blind = checked = False  # whether images are left out for this model
-            while steps < limit:
+            # A step by step run goes on until its steps are done; Stop still ends it.
+            stepwise = stepping.copy_running(db, session_id) is not None
+            while stepwise or steps < limit:
                 steps += 1
                 if (yield from self._take_queued(db, session_id, workspace)):
                     toolbox.request_names = names_in_message(
                         latest_request(session_rows(db, session_id)))
+                run = stepping.copy_running(db, session_id)
+                offered = specs
+                if run and run.get("qa") and self.browser:  # each case names its device
+                    self.browser.device = testing.device_of(run["steps"][run["current"]]["title"])
+                if run:
+                    if (yield from self._watch_step(db, session_id, run, model, seen)):
+                        return
+                    stepping.save(db, session_id, run)
+                    offered = [s for s in specs if s["function"]["name"] != UPDATE_TASKS]
                 reply = None
                 waited = retried = False
                 while True:
                     # Keep a quarter of the window free for the reply.
                     budget = int(model.num_ctx * 0.75 / correction) - fixed
                     messages, trimmed = yield from self._conversation(db, session_id,
-                                                                      max(500, budget))
+                                                                      max(500, budget), run)
                     if has_images(messages) and not checked:
                         checked = True
                         if _cannot_see(model):
@@ -297,14 +352,17 @@ class Agent:
                     if blind:
                         messages = without_images(messages, CANNOT_SEE)
                     messages = with_image_data(db, session_id, messages)
-                    note = task_note(session_tasks(db, session_id), planning)
+                    screen = self.browser.screens.get(session_id) if self.browser else None
+                    if screen and not blind and _used_browser(messages) and not _cannot_see(model):
+                        messages = [*messages, screen_message(screen)]
+                    note = None if run else task_note(session_tasks(db, session_id), planning)
                     if note:
                         messages = with_task_note(messages, note)
                     estimated = fixed + sum(message_tokens(m) for m in messages)
                     partial = {"content": [], "thinking": []}
                     try:
                         stream = model.stream_chat(
-                            [{"role": "system", "content": system}, *messages], specs)
+                            [{"role": "system", "content": system}, *messages], offered)
                         for event in stream:
                             if event["type"] == "done":
                                 reply = event
@@ -374,6 +432,38 @@ class Agent:
                 unanswered = list(calls)
                 yield {"type": "assistant", "message": serialize_message(row)}
 
+                if not calls and run:
+                    screen = self.browser.screens.get(session_id) if self.browser else None
+                    left = None
+                    acted = any(r.role == "tool" and r.id > run["after"]
+                                for r in session_rows(db, session_id))
+                    if run.get("qa") and not acted and run.get("checks", 0) < stepping.MAX_CHECKS:
+                        left = "You have not used the browser for this case. Look and try it first."
+                    elif run.get("qa"):
+                        left = None  # the judge below decides what the case showed
+                    elif screen and run.get("checks", 0) < stepping.MAX_CHECKS and any(
+                            r.role == "tool" and r.id > run["after"]
+                            and (r.metadata_json or {}).get("tool_name") in BROWSER_TOOLS
+                            for r in session_rows(db, session_id)):
+                        try:
+                            left = stepping.check_step(
+                                model, run["steps"][run["current"]]["title"], content, screen)
+                        except ModelError:
+                            left = None
+                    if left:
+                        run["checks"] = run.get("checks", 0) + 1
+                        stepping.save(db, session_id, run)
+                        row = self._save(db, session_id, "user", f"Latch check: not done yet. {left}",
+                                         {"mid_task": True, "check": True})
+                        yield {"type": "user", "queued": False, "message": serialize_message(row)}
+                        continue
+                    seen.clear()
+                    if run.get("qa"):
+                        yield from self._judge(session_id, run, model, content, screen)
+                    if (yield from self._next_step(db, session_id, run, content, row.id)):
+                        return
+                    continue
+
                 if not calls:
                     if steps < limit and _has_queued(db, session_id):
                         continue  # the user said more while this was being written
@@ -387,9 +477,22 @@ class Agent:
                     start = None
                     name, arguments = call["name"], call["arguments"]
                     yield {"type": "tool_start", "name": name, "arguments": arguments}
-                    signature = json.dumps([name, arguments], sort_keys=True, default=str)
+                    # A browser action repeats only if the page is the same too.
+                    on_page = (self.browser.current_url()
+                               if self.browser and name in BROWSER_TOOLS else "")
+                    signature = json.dumps([name, arguments, on_page], sort_keys=True, default=str)
                     seen[signature] = seen.get(signature, 0) + 1
-                    if seen[signature] >= MAX_IDENTICAL_CALLS:
+                    stop_at, circling = MAX_IDENTICAL_CALLS, False
+                    if name in BROWSER_TOOLS:
+                        # A browser model is told it is going in circles before it is stopped.
+                        looking = name in (BROWSER_READ, BROWSER_SCROLL)
+                        stop_at = MAX_BROWSER_REPEATS * (3 if looking else 1)
+                        circling = not looking and MAX_IDENTICAL_CALLS <= seen[signature] < stop_at
+                    if run and seen[signature] >= stop_at and name in BROWSER_TOOLS:
+                        circling = True  # said again, never a stop
+                    if circling:
+                        row = self._save_result(db, session_id, call, "error", GOING_IN_CIRCLES, {})
+                    elif seen[signature] >= stop_at:
                         repeating = True
                         row = self._save_result(db, session_id, call, "error",
                                                 "Stopped: this exact call was repeated.", {})
@@ -424,6 +527,14 @@ class Agent:
                 if waiting:
                     yield {"type": "done", "reason": "approval"}
                     return
+                if repeating and run:
+                    seen.clear()
+                    last_id = session_rows(db, session_id)[-1].id
+                    if (yield from self._next_step(db, session_id, run,
+                                                   "Given up: it kept repeating the same action.",
+                                                   last_id)):
+                        return
+                    continue
                 if repeating:
                     yield {"type": "done", "reason": "loop"}
                     return
@@ -448,6 +559,123 @@ class Agent:
             finally:
                 db.close()
 
+    def _start_qa(self, db, session_id: str, request: str, after: int):
+        """Plan the test cases and set them running, with no approval in between."""
+        def stop(message):
+            self._save(db, session_id, "assistant", message, None)
+            return message
+
+        hosts = testing.hosts_of(request)
+        if not hosts:
+            yield {"type": "error", "message": stop("Give the web address to test.")}
+        elif self.browser is None or not (testing.devices_in(request) == ["ipad"]
+                                          or self.browser.available() or self.browser.start()):
+            yield {"type": "error", "message": stop("No test browser could be started.")}
+        else:
+            self.browser.device = "desktop"
+            yield {"type": "notice", "message": "Planning the test cases…"}
+            written, goal = stepping.written_steps(request)
+            try:
+                if not written:
+                    try:
+                        page = self.browser.run(session_id, "browser_open",
+                                                {"url": testing.addresses(request)[0]})
+                    except Exception as exc:  # planning can go on without the page
+                        page = f"It could not be opened: {exc}"
+                    written = testing.test_cases(self.model, request, page)
+            except ModelError as exc:
+                yield {"type": "error", "message": stop(str(exc))}
+            else:
+                # Each case sees the site's addresses and the general rules, not the other cases.
+                goal = goal if goal != "Follow the user's numbered steps." else request
+                devices = testing.devices_in(request)
+                if devices != ["desktop"]:
+                    written = [f"[{device}] {case}" for device in devices for case in written]
+                self.browser.device = devices[0]
+                run = stepping.new_run(goal, written)
+                run.update(phase="running", after=after, qa=True, hosts=hosts, id=testing.new_id())
+                stepping.save(db, session_id, run)
+                yield {"type": "tasks", "tasks": stepping.task_list(run)}
+                return True
+        yield {"type": "done", "reason": "error"}
+        return False
+
+    def _judge(self, session_id: str, run, model, report: str, screen):
+        """Keep a case's verdict and screenshot. A judge reads the page itself."""
+        step = run["steps"][run["current"]]
+        claimed = testing.verdict_of(report)
+        step["shot"] = testing.keep_screenshot(run["id"], run["current"] + 1, screen)
+        page = getattr(self.browser, "views", {}).get(session_id, "")
+        try:
+            verdict, why = testing.judge(model, step["title"], report, page, screen)
+        except ModelError as exc:
+            verdict, why = testing.UNCLEAR, f"The judge could not run: {exc}"
+        if verdict == testing.UNCLEAR:
+            verdict = claimed
+        elif claimed == testing.FAIL and verdict == testing.PASS:
+            verdict = testing.DOUBTFUL
+        step["verdict"], step["why"] = verdict, why
+        yield {"type": "notice", "message": f"Case {run['current'] + 1}: {verdict}. {why}"}
+
+    def _plan_steps(self, db, session_id: str, request: str):
+        """Have the model split the request, and show the steps for the user to check."""
+        yield {"type": "notice", "message": "Planning the steps…"}
+        titles, goal = stepping.written_steps(request)
+        try:
+            titles = titles or stepping.ask_planner(self.model, stepping.PLANNER, request,
+                                                    stepping.PLAN_TRIES) or [request]
+        except ModelError as exc:
+            yield {"type": "error", "message": str(exc)}
+            yield {"type": "done", "reason": "error"}
+            return
+        run = stepping.new_run(goal, titles)
+        stepping.save(db, session_id, run)
+        listed = "\n".join(f"{n}. {title}" for n, title in enumerate(titles, 1))
+        row = self._save(db, session_id, "assistant", "Planned steps:\n\n" + listed,
+                         {"step_plan": titles})
+        yield {"type": "assistant", "message": serialize_message(row)}
+        yield {"type": "tasks", "tasks": stepping.task_list(run)}
+        yield {"type": "done", "reason": "steps_planned", "plan": titles}
+
+    def _next_step(self, db, session_id: str, run, note: str, after: int):
+        """Move on from a step. Returns True when the whole job is finished."""
+        last = stepping.finish_step(run, note, after)
+        stepping.save(db, session_id, run)
+        yield {"type": "tasks", "tasks": stepping.task_list(run)}
+        if last:
+            text = testing.write_report(run) if run.get("qa") else stepping.report(run)
+            row = self._save(db, session_id, "assistant", text, None)
+            yield {"type": "assistant", "message": serialize_message(row)}
+            yield {"type": "done", "reason": "complete"}
+        return last
+
+    def _watch_step(self, db, session_id: str, run, model, seen):
+        """A step that takes too long is split, and a split one that still does is given up."""
+        run["calls"] += 1
+        if run["calls"] <= stepping.CALLS_BEFORE_SPLIT:
+            return False
+        step = run["steps"][run["current"]]
+        rows = session_rows(db, session_id)
+        seen.clear()
+        if step["split"]:
+            run["calls"] = 1  # already split: keep working on it
+            return False
+        done_so_far = "\n".join(r.content[:200] for r in rows
+                                if r.id > run["after"] and r.role == "assistant" and r.content)
+        try:
+            parts = stepping.ask_planner(
+                model, stepping.SPLITTER,
+                f"Task: {run['goal']}\nStep: {step['title']}\nDone so far:\n{done_so_far[-1500:]}")
+        except ModelError:
+            parts = []
+        if stepping.split_step(run, parts, rows[-1].id):
+            run["calls"] = 1
+            yield {"type": "notice", "message": "That step was too big, so it was split."}
+            yield {"type": "tasks", "tasks": stepping.task_list(run)}
+        else:
+            run["calls"] = 0
+        return False
+
     def _setup(self, db, session_id: str, workspace: Optional[Path], model):
         """The permissions, tools, tool definitions and system prompt for a model call."""
         permissions = Permissions(db, session_id, workspace)
@@ -455,13 +683,19 @@ class Agent:
                           request=latest_request(session_rows(db, session_id)),
                           max_result_tokens=_result_limit(model), commands=self.commands,
                           permissions=permissions, may_start=self.start_command is not None,
-                          web=self.web, worker=self.worker)
+                          web=self.web, worker=self.worker, browser=self.browser)
         specs = toolbox.specs()
+        run = stepping.copy_running(db, session_id)
+        if run and run.get("qa"):  # testing: only the browser, only the site named, no asking
+            toolbox.qa_hosts = run["hosts"]
+            specs = [s for s in specs if s["function"]["name"] in BROWSER_TOOLS]
+            return permissions, toolbox, specs, testing.SYSTEM
         system = build_system_prompt(workspace, commands=self.commands,
                                      applies_changes=permissions.applies_changes(),
                                      planning=permissions.planning(),
                                      keep_for=session_id,
-                                     web=toolbox.web_tools(), worker=toolbox.worker is not None)
+                                     web=toolbox.web_tools(), worker=toolbox.worker is not None,
+                                     browser=toolbox.has_browser())
         return permissions, toolbox, specs, system
 
     def warm(self, session_id: str, workspace: Optional[Path]) -> bool:

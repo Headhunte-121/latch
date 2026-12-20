@@ -47,7 +47,7 @@ Latch is a small web app that connects a model to one project folder. By default
 | Python | 3.12 or newer |
 | Model | Ollama with `qwen3.5:4b`, or a [cloud provider](#cloud-models) key |
 | System | Developed and tested on Windows 11 |
-| Browser | Any current browser. The page loads its display libraries from a CDN, so formatting needs an internet connection. |
+| Browser | Any current browser. Everything the page uses comes with Latch, so it works offline. |
 
 ## Quick start
 
@@ -79,7 +79,9 @@ ollama pull qwen3.5:4b
 python app.py
 ```
 
-Open <http://127.0.0.1:8080>, choose a project folder, and send a message. On Windows you can also start the app with `run.bat`.
+Latch opens your browser with a link such as `http://127.0.0.1:8080/?token=...`. Choose a project folder and send a message. On Windows you can also start the app with `run.bat`.
+
+The link carries an access code made fresh at each start, so other programs on your computer cannot use Latch. If you close the tab, open the link printed in Latch's window again. `--no-browser` only prints it.
 
 The app opens without Ollama too. Until you choose a cloud model, you can browse files and see tools, but messages will return a connection error.
 
@@ -111,7 +113,7 @@ flowchart LR
 
 The model never touches files or servers itself. It asks, and the app decides what to run.
 
-After you approve, or reject with a reason, the agent continues by itself. It pauses after 25 steps (up to 6 replies that only update the task list are not counted), and **Continue** lets it carry on. It stops if it repeats the same call three times with nothing changed. It also waits for you after you stop a command, or reject without saying why.
+After you approve, or reject with a reason, the agent continues by itself. It pauses after 200 steps (up to 6 replies that only update the task list are not counted), and **Continue** lets it carry on. In a long task, the oldest steps are left out ten at a time once they no longer fit the context window; the request, the latest steps and the task list stay. It stops if it repeats the same call three times with nothing changed. It also waits for you after you stop a command, or reject without saying why.
 
 You can keep typing while it works. Your message is read before the agent's next step; if a request is waiting, it is sent after you decide. **Stop** puts unread messages back in the box.
 
@@ -151,7 +153,7 @@ Latch asks about everything until you say otherwise.
 - Plan mode is enforced by Latch, not left to the model. It holds even for commands you always allow. MCP tools listed in `autoApprove` still run.
 - Deleting a file always asks.
 - Some files are asked about even when changes apply automatically: hidden files and folders such as `.git` and `.github`, dependency folders, Windows scripts such as `.bat` and `.ps1`, `LATCH.md`, `AGENTS.md` and similar notes, and Latch's own files.
-- A whole drive, your home folder and system folders cannot apply changes automatically.
+- A whole drive, your home folder (or a folder that contains it) and system folders cannot be chosen as a project folder.
 - Once something in a reply is waiting for you, whatever follows it waits too.
 - Once a chat has read from the web, its changes, commands and MCP tools ask again, whatever you allowed. Sites and searches you allowed stay allowed. A new or cleared chat starts fresh.
 - In a chat that applies changes automatically, Windows does not run a program from the project folder just because you typed its name. Write `.\build.bat` instead of `build`.
@@ -176,6 +178,39 @@ To set up search, add **one** of these lines to `state/.env` (or set it as an en
 - Pages are turned into text. A long page is read in parts.
 - A page can contain text meant to steer the model. That is why a chat that has read the web asks before changing or running anything.
 - `LATCH_WEB=off` removes both tools.
+
+## QA testing on its own
+
+With **QA test** ticked (it is by default), a message containing a web address is run as a test, with nothing to approve:
+
+```
+Test the cart on https://staging.example.com/cart
+```
+
+Latch writes the test cases (or uses yours, if you number them), runs each one, checks every failure a second time, and saves a report with a screenshot per case under `state/reports/`. It opens a test browser if none is running on the debugging port. During a test it has only the browser tools and stays on the site you named; on that site it can click, type and submit anything, so use staging sites and test accounts. Press **Stop** to end it.
+
+## Step by step
+
+Tick **Step by step** under the message box for a long job, or when the model or its context is small. Latch first splits your message into steps and shows them, one per line, for you to change. **Run steps** does them one at a time.
+
+Each step starts fresh: the model sees your request, a short note from each finished step, and only the current step's own messages. A step that takes more than 12 replies is split into smaller ones, and one that still does is noted as not finished. At the end you get the result of every step. Only the notes are carried over, so a step cannot see details an earlier one did not write down. A new message ends the run.
+
+## Using a browser
+
+Latch can use a website itself: open pages, click, type, choose, scroll, and look at a screenshot after each action. Start a test browser with a debugging port and its own profile:
+
+```powershell
+& "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --remote-debugging-port=9222 --user-data-dir="$env:TEMP\latch-test-browser"
+```
+
+While that browser is running, chats have the browser tools. Then ask, for example: "Test the cart on https://staging.example.com/cart and report bugs."
+
+- The first action on a site asks you. After that, actions on the same site in that chat run by themselves.
+- There is no block on ordering, paying or typing into password boxes: after you approve a site, the model can press anything on it. Use a test site and test accounts.
+- After a chat has used the browser, file changes and commands ask again, as after reading the web.
+- Use a separate test profile: anything signed in to that browser can be used by the model.
+- Screenshots go to the model you chose. A cloud model receives them.
+- `LATCH_BROWSER=off` turns the tools off; `LATCH_BROWSER_URL` names another port on this computer.
 
 ## Images
 
@@ -210,7 +245,7 @@ Servers are defined in [`mcp_servers.json`](mcp_servers.json). One example ships
 | `LATCH_CUSTOM_KEY` | (none) | Key for your own server, if it needs one |
 | `LATCH_TEMPERATURE` | `0.3` | For Ollama, Groq, Mistral and your own server. Lower is steadier |
 | `LATCH_THINK` | off | `on` lets the model reason first: slower, sometimes better |
-| `LATCH_MAX_STEPS` | `25` | Steps before a reply pauses, from 1 to 200 |
+| `LATCH_MAX_STEPS` | `200` | Steps before a reply pauses, from 1 to 200 |
 | `LATCH_KEEP_ALIVE` | `5m` | How long the model stays loaded after a reply |
 | `LATCH_COMMANDS` | on | `off` stops the model from asking to run commands |
 | `LATCH_COMMAND_TIMEOUT` | `120` | Seconds before a command is stopped |
@@ -255,7 +290,7 @@ On a laptop battery, `LATCH_KEEP_ALIVE=30s` unloads the model soon after each re
 - **Read each deletion.** A small model can ask to delete the wrong file. Latch asks every time, and **Undo** brings it back.
 - **Renames may leave old names behind.** Ask for the references to be updated too: `qwen3.5:4b` did not always do it unasked.
 - **Token counts are estimates** when deciding what to trim.
-- **No login.** The app accepts only local host names, but other programs on your computer can call its API. Do not expose it to a network.
+- **The access code is not a login.** It stops other programs from simply calling Latch, but a program running as you can still read your files, the window Latch prints the link in, or your browser. Do not expose Latch to a network.
 - **Secrets are recognized by file name.** A password written inside an ordinary file can still be read by the model.
 - **One `.gitignore`.** Only the file in the project's top folder is followed.
 - **Task engine not connected.** The background task code in `core/execution` is not used by the app.
@@ -274,6 +309,7 @@ core/mcp/           MCP protocol, client, server, manager
 core/inference/     Model clients and job roles
 core/context/       Token estimates and tool registry
 core/storage/       Database models
+static/vendor/      Display libraries for the page (see its README)
 core/execution/     Task engine (not yet connected)
 mcp_servers/        Example MCP server
 evals/              Coding tasks that measure success with a real model

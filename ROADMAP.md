@@ -34,11 +34,11 @@ Priorities may change. Items are listed roughly in the order they matter. There 
 
 ## 0.3: Safer by default
 
-- [ ] Per-launch access token for the API
-- [ ] Block drive roots and system folders as project folders
+- [x] Per-launch access token for the API
+- [x] Block drive roots and system folders as project folders
 - [x] Hide credential files such as `.env` from the model
 - [x] Content Security Policy that blocks injected scripts
-- [ ] Display libraries served locally, so the page works offline
+- [x] Display libraries served locally, so the page works offline
 - [x] Choose the model and context size from the interface
 
 ## 0.4: More MCP

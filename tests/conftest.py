@@ -21,6 +21,31 @@ for _name in [n for n in os.environ if n.endswith("_API_KEY") or n.startswith("L
     del os.environ[_name]
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "access_code: keep the app's per-launch access code on")
+
+
+@pytest.fixture(autouse=True)
+def no_access_code(request):
+    """
+    Tests call the app inside this process, so the access code is off unless tested.
+    Not done with monkeypatch: some tests call monkeypatch.undo().
+    """
+    import app as app_module
+    kept = app_module.LAUNCH_TOKEN
+    if not request.node.get_closest_marker("access_code"):
+        app_module.LAUNCH_TOKEN = None
+    yield
+    app_module.LAUNCH_TOKEN = kept
+
+
+@pytest.fixture(autouse=True)
+def no_real_browser(monkeypatch):
+    """A test browser that happens to be running is never used by tests."""
+    import app as app_module
+    monkeypatch.setattr(app_module, "browser_access", None)
+
+
 @pytest.fixture(autouse=True)
 def no_real_web(monkeypatch):
     """Web pages are never looked up or fetched from the internet."""

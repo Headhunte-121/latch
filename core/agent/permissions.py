@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.aci.sandbox import EXCLUDED_DIRS, resolve_safe_path
+from core.browser import BROWSER_TOOLS
 from core.storage.models import ChatMessage, PermissionRule, SessionModel
 from core.web import WEB_TOOLS
 
@@ -43,7 +44,7 @@ _SCRIPTS = (".bat", ".cmd", ".com", ".exe", ".jse", ".lnk", ".msc", ".ps1", ".vb
 
 
 def broad_folder_problem(workspace: Path) -> Optional[str]:
-    """Why every change must keep asking in this folder, or None."""
+    """Why this folder is too broad to be a project folder, or None."""
     folder = Path(workspace).resolve()
     if folder == Path(folder.anchor) or Path.home().resolve().is_relative_to(folder):
         return "this folder holds a whole drive or your home folder"
@@ -92,7 +93,7 @@ class Permissions:
         rows = (self.db.query(ChatMessage.metadata_json)
                 .filter(ChatMessage.session_id == self.session_id, ChatMessage.role == "tool")
                 .all())
-        return any((meta or {}).get("tool_name") in WEB_TOOLS and meta.get("status") == "ok"
+        return any((meta or {}).get("tool_name") in (*WEB_TOOLS, *BROWSER_TOOLS) and meta.get("status") == "ok"
                    for (meta,) in rows)
 
     def applies_changes(self) -> bool:

@@ -29,6 +29,8 @@ from core.aci.sandbox import (
 from core.mcp.server import check_arguments
 from core.storage.models import ChatMessage, FileProposal, McpCallModel
 from core.web import WEB_FETCH, WEB_SEARCH, WEB_TOOLS, Page, WebError, site_of
+from core import browser as browsing
+from core.agent import qa as testing
 
 from .commands import command_problem
 from .editing import EditError, added_placeholder, replace_block, syntax_problem
@@ -175,6 +177,26 @@ WEB_DEFINITIONS: Dict[str, Dict[str, Any]] = {
 }
 
 
+_NUMBER = {"type": "integer", "description": "The control's number in the latest page"}
+BROWSER_DEFINITIONS: Dict[str, Dict[str, Any]] = {
+    browsing.OPEN: {"description": "Open a web address in the test browser. Returns the page, "
+                                   "its numbered controls and a screenshot.",
+                    "parameters": _schema({"url": _TEXT}, ["url"])},
+    browsing.READ: {"description": "Look at the browser's page again.",
+                    "parameters": _schema({}, [])},
+    browsing.CLICK: {"description": "Click a numbered control on the browser's page.",
+                     "parameters": _schema({"number": _NUMBER}, ["number"])},
+    browsing.TYPE: {"description": "Replace what a numbered box holds.",
+                    "parameters": _schema({"number": _NUMBER, "text": _TEXT}, ["number", "text"])},
+    browsing.SELECT: {"description": "Choose an option in a numbered list box.",
+                      "parameters": _schema({"number": _NUMBER, "option": _TEXT},
+                                            ["number", "option"])},
+    browsing.SCROLL: {"description": "Scroll the browser's page.",
+                      "parameters": _schema({"direction": {"type": "string", "enum": ["up", "down"]}},
+                                            ["direction"])},
+}
+
+
 # Web text must not pass itself off as one of Latch's notes about it.
 _OWN_NOTES = re.compile(r"\[(?=\s*(?:from the web|end of the web|not shown))", re.IGNORECASE)
 
@@ -184,7 +206,8 @@ def _material(text: str) -> str:
 
 
 def builtin_specs(workspace: Optional[Path], commands: bool = True, planning: bool = False,
-                  web: Sequence[str] = (), worker: bool = False) -> List[Dict[str, Any]]:
+                  web: Sequence[str] = (), worker: bool = False,
+                  browser: bool = False) -> List[Dict[str, Any]]:
     """The built-in tools offered in a chat, in the format Ollama expects."""
     unused = set() if commands else {RUN_COMMAND}
     if planning:
@@ -194,6 +217,8 @@ def builtin_specs(workspace: Optional[Path], commands: bool = True, planning: bo
     if worker and workspace:
         chosen[ASK_WORKER] = WORKER_DEFINITION
     chosen.update((name, WEB_DEFINITIONS[name]) for name in web)
+    if browser and not planning:
+        chosen.update(BROWSER_DEFINITIONS)
     return [{"type": "function", "function": {"name": name, **definition}}
             for name, definition in chosen.items()]
 
@@ -238,6 +263,23 @@ def _page_part(page: Page, start_line: int, max_tokens: int, names: List[str]) -
                  f"{', '.join(map(str, numbers))}: call web_fetch with the same address and "
                  f"start_line={numbers[0]}.]")
     return text
+
+
+def _with_numbers(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """Small models sometimes write a number as text."""
+    number = arguments.get("number")
+    if isinstance(number, str) and number.strip().isdigit():
+        return {**arguments, "number": int(number)}
+    return arguments
+
+
+def browser_result(browser, session_id: str, name: str, arguments: Dict[str, Any],
+                   max_tokens: int) -> Tuple[str, bool]:
+    """Do an allowed browser action. Returns (what the model sees, whether it worked)."""
+    try:
+        return limit_text(browser.run(session_id, name, arguments), max_tokens), True
+    except browsing.BrowserError as exc:
+        return f"Error: {exc}", False
 
 
 def web_result(web, session_id: str, name: str, arguments: Dict[str, Any],
@@ -385,7 +427,8 @@ def _stored(db, proposal: FileProposal) -> FileProposal:
 class ToolBox:
     def __init__(self, db, session_id: str, workspace: Optional[Path], mcp_manager,
                  max_result_tokens: int = 2500, request: str = "", commands: bool = True,
-                 permissions=None, may_start: bool = False, web=None, worker=None):
+                 permissions=None, may_start: bool = False, web=None, worker=None,
+                 browser=None):
         self.db = db
         self.session_id = session_id
         self.workspace = workspace
@@ -395,6 +438,8 @@ class ToolBox:
         self.permissions = permissions  # what may happen without asking; None asks for all
         self.may_start = may_start      # whether someone can run an allowed command
         self.web = web                  # None leaves the web tools out
+        self.browser = browser          # None leaves the browser tools out
+        self.qa_hosts = None            # testing on its own: these sites need no approval
         self.worker = worker            # a model for reading jobs; None leaves ask_worker out
         self.request_names = names_in_message(request)  # from the user's latest message
         self.new_turn()
@@ -411,7 +456,7 @@ class ToolBox:
         """Tool definitions in the format Ollama expects."""
         planning = self.planning()
         specs = builtin_specs(self.workspace, self.commands, planning, self.web_tools(),
-                              worker=self.worker is not None)
+                              worker=self.worker is not None, browser=self.has_browser())
         for tool in self.mcp.tools(self.workspace):
             # While planning, only tools the user already lets run unasked are offered.
             if not tool.is_deferred and (tool.auto_approve or not planning):
@@ -435,6 +480,9 @@ class ToolBox:
     def web_tools(self) -> List[str]:
         return self.web.tools() if self.web else []
 
+    def has_browser(self) -> bool:
+        return self.browser is not None and self.browser.available()
+
     def planning(self) -> bool:
         """Whether the chat may only look. Read each time, so a change applies at once."""
         return bool(self.permissions) and self.permissions.planning()
@@ -450,6 +498,8 @@ class ToolBox:
                 return ToolOutcome(PLANNING, "error")
             if name in WEB_TOOLS:
                 return self._web(name, arguments)
+            if name in browsing.BROWSER_TOOLS:
+                return self._browse(name, arguments)
             if name == ASK_WORKER:
                 return self._ask_worker(arguments)
             if name in BUILTIN_TOOLS:
@@ -760,6 +810,54 @@ class ToolBox:
             ChatMessage.session_id == self.session_id, ChatMessage.role == "tool").all()
         return any(content == answer and (meta or {}).get("arguments") == {"command": command}
                    for content, meta in rows)
+
+    # ------------------------------------------------------------------ the browser
+    def _browse(self, name: str, arguments: Dict[str, Any]) -> ToolOutcome:
+        if self.browser is None:
+            return ToolOutcome("Error: the browser tools are turned off.", "error")
+        if self.planning():
+            return ToolOutcome(PLANNING, "error")
+        arguments = _with_numbers(arguments)
+        problem = check_arguments(BROWSER_DEFINITIONS[name]["parameters"], arguments)
+        if problem:
+            return ToolOutcome(f"Error: {problem}", "error")
+        try:
+            ready = self.browser.prepare(name, arguments)
+        except browsing.BrowserError as exc:
+            return ToolOutcome(f"Error: {exc}", "error")
+        if self.qa_hosts is not None:
+            if not testing.on_site(ready["site"], self.qa_hosts):
+                return ToolOutcome(f"Error: that is not the site under test. Use browser_open with "
+                                   f"an address on {', '.join(self.qa_hosts)}.", "error")
+            allowed = True
+        else:
+            # Approving one action on a site covers the later ones on it, in this chat only.
+            allowed = not self.held and self._site_approved(ready["site"])
+        record = McpCallModel(
+            session_id=self.session_id, turn_id=self._turn_id,
+            workspace=str(self.workspace) if self.workspace else None,
+            tool=name, arguments=ready, request_prompt="")
+        if allowed:
+            text, worked = browser_result(self.browser, self.session_id, name, ready,
+                                          self.max_result_tokens)
+            record.status = "EXECUTED" if worked else "FAILED"
+            record.result = text
+            record.decided_at = datetime.now(timezone.utc)
+        self.db.add(record)
+        self.db.commit()
+        self.db.refresh(record)
+        meta: Dict[str, Any] = {"mcp_call": call_summary(record)}
+        if not allowed:
+            return ToolOutcome(WAITING, "pending", meta)
+        meta["auto"] = True
+        return ToolOutcome(record.result, "ok" if record.status == "EXECUTED" else "error", meta)
+
+    def _site_approved(self, site: str) -> bool:
+        calls = self.db.query(McpCallModel.arguments).filter(
+            McpCallModel.session_id == self.session_id,
+            McpCallModel.tool.in_(browsing.BROWSER_TOOLS),
+            McpCallModel.status.in_(("EXECUTED", "FAILED")))
+        return any((arguments or {}).get("site") == site for (arguments,) in calls)
 
     # ------------------------------------------------------------------ the web
     def _web(self, name: str, arguments: Dict[str, Any]) -> ToolOutcome:

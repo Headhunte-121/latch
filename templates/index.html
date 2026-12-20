@@ -6,16 +6,16 @@
   <title>Latch</title>
 
   <!-- KaTeX for LaTeX Math -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
-  <script nonce="{{ nonce }}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+  <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
+  <script nonce="{{ nonce }}" defer src="/static/vendor/katex/katex.min.js"></script>
 
   <!-- Markdown parsing and HTML sanitizing -->
-  <script nonce="{{ nonce }}" src="https://cdn.jsdelivr.net/npm/marked@11.1.1/marked.min.js"></script>
-  <script nonce="{{ nonce }}" src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
+  <script nonce="{{ nonce }}" src="/static/vendor/marked/marked.min.js"></script>
+  <script nonce="{{ nonce }}" src="/static/vendor/dompurify/purify.min.js"></script>
 
   <!-- Highlight.js for Syntax Highlighting -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/styles/github-dark.min.css" id="hljsTheme">
-  <script nonce="{{ nonce }}" src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/highlight.min.js"></script>
+  <link rel="stylesheet" href="/static/vendor/highlight/github-dark.min.css" id="hljsTheme">
+  <script nonce="{{ nonce }}" src="/static/vendor/highlight/highlight.min.js"></script>
 
   <style>
     :root {
@@ -236,6 +236,9 @@
     .timeline > .tool-line, .timeline > .msg.tool { margin-top: -12px; margin-bottom: 14px; }
     .msg.tool .card { margin-top: 0; }
     .notice { color: var(--muted); font-size: 13px; }
+    .steps-switch { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+    .plan-edit { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+    .plan-edit textarea { width: 100%; resize: vertical; }
     .notice.error { color: var(--bad); }
     .paused-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
@@ -364,6 +367,10 @@
             <option value="ask" selected>Ask before changes</option>
             <option value="edits">Apply changes automatically</option>
           </select>
+          <label class="steps-switch" title="Give a web address and what to test. Latch runs it on its own and writes a report.">
+            <input id="qaToggle" type="checkbox" checked> QA test</label>
+          <label class="steps-switch" title="Split the message into steps and run each with a fresh, small context">
+            <input id="stepsToggle" type="checkbox"> Step by step</label>
           <span id="webNote" class="web-note" hidden>This chat has read from the web, so changes and commands ask.</span>
           <span>Enter to send, Shift+Enter for a new line, @ to attach a file. Commands and web requests ask unless you allow them.</span>
         </div>
@@ -1591,10 +1598,31 @@
         data.history.forEach(m => addMessage(m.role, m.content, m.metadata, m.timestamp));
         const last = data.history[data.history.length - 1].metadata;
         if (last && last.paused && !state.runs.has(sid)) showPaused(last.paused);
+        if (last && last.step_plan && !state.runs.has(sid)) showPlanEditor(last.step_plan);
       } else {
         showEmptyState();
       }
       await refreshApprovals();
+    }
+
+    // The planned steps, one per line, to change before they run.
+    function showPlanEditor(steps) {
+      $("chatTimeline").querySelector(".plan-edit")?.remove();
+      const box = el("div", "notice plan-edit");
+      const area = el("textarea", "field");
+      area.rows = Math.min(14, steps.length + 1);
+      area.value = steps.join("\n");
+      area.setAttribute("aria-label", "Steps, one per line");
+      box.append(el("span", "", "Change the steps if you like, one per line."), area,
+        button("Run steps", "btn small primary", () => {
+          const lines = area.value.split("\n").map(line => line.trim()).filter(Boolean);
+          if (!lines.length) return toast("There are no steps to run.");
+          if (state.runs.has(state.sessionId)) return;
+          box.remove();
+          runAgent({ run_plan: lines });
+        }));
+      $("chatTimeline").appendChild(box);
+      scrollToEnd();
     }
 
     // Where the agent paused at its step limit.
@@ -1858,6 +1886,7 @@
       state.permissions.plan_ready = false;  // this reply may end differently
       const pausedNote = $("chatTimeline").querySelector(".paused-note");
       pausedNote?.remove();
+      $("chatTimeline").querySelector(".plan-edit")?.remove();
       let progressed = false;  // whether this reply added anything to the chat
       updateSendButton();
 
@@ -1914,6 +1943,8 @@
           indicator.remove();
           const m = event.message;
           if (visible()) addMessage(m.role, m.content, m.metadata, m.timestamp);
+        } else if (event.type === "tasks") {
+          if (visible()) showTasks(event.tasks);
         } else if (event.type === "tool_start") {
           status = `${toolTitle(event.name, event.arguments).join(" ")}…`;
           showIndicator();
@@ -1989,6 +2020,7 @@
           if (event.reason === "stopped_command") notice("Command stopped. Send a message to continue.");
           if (event.reason === "loop") notice("Stopped: the model kept repeating the same action.");
           if (event.reason === "step_limit" && visible()) showPaused(event.steps);
+          if (event.reason === "steps_planned" && visible()) showPlanEditor(event.plan);
         }
       };
 
@@ -2078,7 +2110,9 @@
       }
       state.sent.set(sid, addMessage("user", prompt, images.length ? { images } : null));
       dropFinishedTasks();
-      runAgent({ prompt, images: images.map(image => image.id) }, images);
+      const qa = !customText && $("qaToggle").checked && /(https?:\/\/|www\.|localhost:)/i.test(prompt);
+      const steps = !qa && !customText && $("stepsToggle").checked;
+      runAgent({ prompt, images: images.map(image => image.id), ...(steps && { steps: true }), ...(qa && { qa: true }) }, images);
     }
 
     async function clearChat() {
@@ -2095,7 +2129,7 @@
     function applyTheme(light) {
       document.body.classList.toggle("light-theme", light);
       const sheet = light ? "github" : "github-dark";
-      $("hljsTheme").href = `https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11.9.0/build/styles/${sheet}.min.css`;
+      $("hljsTheme").href = `/static/vendor/highlight/${sheet}.min.css`;
     }
 
     function toggleTheme() {
