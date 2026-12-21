@@ -45,15 +45,17 @@ def chosen_service(keys: Callable[[str], Optional[str]]) -> Optional[Service]:
     return None
 
 
-def _request(service: Service, key: str, query: str):
+def _request(service: Service, key: str, query: str, deep: bool = False):
     if service.id == "brave":
         wanted = urlencode({"q": query, "count": MAX_RESULTS, "text_decorations": "false"})
         return (f"https://api.search.brave.com/res/v1/web/search?{wanted}",
                 {"X-Subscription-Token": key, "Accept": "application/json"}, None)
     url = ("https://ollama.com/api/web_search" if service.id == "ollama"
            else "https://api.tavily.com/search")
-    return (url, {"Authorization": f"Bearer {key}"},
-            {"query": query, "max_results": MAX_RESULTS})
+    wanted = {"query": query, "max_results": MAX_RESULTS}
+    if service.id == "tavily" and deep:  # more sources and better passages, at 2 credits instead of 1
+        wanted["search_depth"] = "advanced"
+    return (url, {"Authorization": f"Bearer {key}"}, wanted)
 
 
 def _plain(value, length: int) -> str:
@@ -62,12 +64,12 @@ def _plain(value, length: int) -> str:
     return text if len(text) <= length else text[:length] + "…"
 
 
-def search(service: Service, key: str, query: str) -> List[Dict[str, str]]:
+def search(service: Service, key: str, query: str, deep: bool = False) -> List[Dict[str, str]]:
     """Results as {title, url, text}. Raises WebError."""
     problem = key_problem(key, service.key_env)
     if problem:
         raise WebError(problem)
-    url, headers, payload = _request(service, key, query)
+    url, headers, payload = _request(service, key, query, deep)
     try:
         with request_stream(url, headers, payload, TIMEOUT, service.label, key) as response:
             data = json.loads(response.read(MAX_REPLY_BYTES))

@@ -179,6 +179,26 @@ To set up search, add **one** of these lines to `state/.env` (or set it as an en
 - A page can contain text meant to steer the model. That is why a chat that has read the web asks before changing or running anything.
 - `LATCH_WEB=off` removes both tools.
 
+## Autopilot
+
+Click **Autopilot** in the sidebar, say what you want in a few words, and pick a mode.
+
+| Mode | What happens |
+|---|---|
+| Auto | Picks one of the modes below from your words |
+| Quick | One developer per task, no meeting, no QA rounds |
+| Standard | Questions, a planning meeting for larger jobs, then QA rounds |
+| Deep | The whole team every time, a README, and up to four QA rounds |
+| Find bugs | Hunters read every file and prove each bug; nothing is changed |
+| Fix bugs | Hunts, fixes, and hunts again until clean |
+
+It needs a cloud model. Changes reach your folder only after the tests pass, and can be undone.
+The office on screen shows each agent; click anyone or anything to read it. Each agent's
+instructions are short files in `skills/roles/`, which you can edit.
+
+Autopilot runs code the model wrote, on your computer, without asking first: tests, small
+scripts to check behaviour, and your app's web server. Use it on projects you can restore.
+
 ## QA testing on its own
 
 With **QA test** ticked (it is by default), a message containing a web address is run as a test, with nothing to approve:

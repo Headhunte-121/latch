@@ -272,6 +272,8 @@ def test_each_search_service_is_asked_in_its_own_way(monkeypatch, service):
                                "tavily": "https://api.tavily.com/search"}[service.id]
         assert sent["headers"] == {"Authorization": "Bearer k-123"}
         assert sent["payload"] == {"query": "flask sessions", "max_results": 8}
+        search_module.search(service, "k-123", "flask sessions", deep=True)  # only Tavily has a deeper one
+        assert sent["payload"].get("search_depth") == ("advanced" if service.id == "tavily" else None)
 
 
 def test_search_failures_and_odd_results(monkeypatch):

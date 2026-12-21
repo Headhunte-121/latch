@@ -14,6 +14,7 @@ import html
 import json
 import os
 import queue
+import time
 import re
 import secrets
 import sys
@@ -345,6 +346,7 @@ def list_sessions():
     db = SessionLocal()
     try:
         sessions = db.query(SessionModel).order_by(SessionModel.created_at.desc()).all()
+        built = _autopilot_statuses()
         return jsonify({
             "current_session_id": current_sid,
             "sessions": [
@@ -352,6 +354,7 @@ def list_sessions():
                     "session_id": s.session_id,
                     "name": s.name,
                     "workspace": s.workspace,
+                    "autopilot": built.get(s.session_id),
                     "created_at": s.created_at.isoformat() if s.created_at else None,
                 }
                 for s in sessions
@@ -398,6 +401,12 @@ def delete_session(session_id: str):
         db.commit()
     finally:
         db.close()
+    with _loop_lock:  # its Autopilot runs and draft go too
+        _ensure_loop_loaded_locked()
+        for rid in [k for k, r in _loop_runs.items() if r.get("session_id") == session_id]:
+            _forget_loop_run_locked(rid)
+    _set_draft(session_id, None)
+    _planning().clear(session_id)
     if flask_session.get("session_id") == session_id:
         flask_session.pop("session_id")
     return jsonify({"status": "deleted", "session_id": session_id})
@@ -1554,9 +1563,276 @@ def chat_stream():
     return response
 
 
+_loop_lock = threading.Lock()
+_loop_stops: dict = {}
+_loop_runs: dict = {}
+_loop_latest_id = ""
+_loop_loaded = False
+_loop_state_file = Path(__file__).resolve().parent / "state" / "loop_runs.json"
+_loop_legacy_file = Path(__file__).resolve().parent / "state" / "last_loop_run.json"
+_LOOP_MAX_EVENTS = 1500
+
+
+def _loop_runs_dir() -> Path:
+    return _loop_state_file.with_suffix("")
+
+
+def _write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _save_loop_state_locked(run_id: str = "") -> None:
+    """One file per run, so a running build rewrites only its own. No id: all of them."""
+    try:
+        for rid, run in _loop_runs.items():
+            if not run_id or rid == run_id:
+                _write_json(_loop_runs_dir() / f"{rid}.json", run)
+    except OSError:
+        pass
+
+
+def _forget_loop_run_locked(run_id: str) -> None:
+    stop = _loop_stops.pop(run_id, None)
+    if stop:
+        stop.set()
+    _loop_runs.pop(run_id, None)
+    try:
+        (_loop_runs_dir() / f"{run_id}.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _ensure_loop_loaded_locked() -> None:
+    global _loop_loaded, _loop_latest_id
+    if _loop_loaded:
+        return
+    _loop_loaded = True
+    found = {}
+
+    def take(run):
+        # The copy that got further wins.
+        if isinstance(run, dict) and run.get("run_id"):
+            known = found.get(run["run_id"])
+            if not known or len(run.get("events") or []) > len(known.get("events") or []):
+                found[run["run_id"]] = run
+
+    migrate = _loop_state_file.is_file()  # runs saved by an earlier version, in one file
+    try:
+        for path in _loop_runs_dir().glob("*.json"):
+            take(json.loads(path.read_text(encoding="utf-8")))
+        if migrate:
+            for run in json.loads(_loop_state_file.read_text(encoding="utf-8"))["runs"].values():
+                take(run)
+    except (OSError, ValueError, KeyError, AttributeError):
+        app.logger.warning("Some saved runs could not be read", exc_info=True)
+        migrate = False
+    found = list(found.values())
+    for r in found:
+        if not (isinstance(r, dict) and r.get("run_id")):
+            continue
+        if r.get("status") == "running":  # Latch was closed while it ran
+            r["status"] = "stopped"
+            r["ended_at"] = r.get("ended_at") or r.get("saved_at") or r.get("started_at", 0.0)
+        _loop_runs[r["run_id"]] = r
+    if _loop_runs:
+        _loop_latest_id = max(_loop_runs, key=lambda k: _loop_runs[k].get("started_at", 0.0))
+    if migrate:
+        _save_loop_state_locked()
+        try:  # kept, but not read again, so a removed run stays removed
+            _loop_state_file.replace(_loop_state_file.with_name("loop_runs.old.json"))
+        except OSError:
+            pass
+
+
+def _run_summary(r: dict) -> dict:
+    events = r.get("events") or []
+    calls = sum(1 for e in events if e.get("type") == "model_call")
+    rep = r.get("report") or {}
+    counts = rep.get("counts") or {}
+    if not counts:
+        for e in reversed(events):
+            if e.get("type") == "test_run" and e.get("counts"):
+                counts = e["counts"]
+                break
+    return {
+        "run_id": r.get("run_id", ""),
+        "session_id": r.get("session_id", ""),
+        "status": r.get("status", "idle"),
+        "feature": r.get("feature", ""),
+        "language": r.get("language", ""),
+        "modular": bool(r.get("modular", False)),
+        "started_at": r.get("started_at", 0.0),
+        "ended_at": r.get("ended_at", 0.0),
+        "calls": calls,
+        "tests_passed": counts.get("passed", 0),
+        "tests_total": rep.get("test_defs") or counts.get("total", 0),
+    }
+
+
+_loop_saved_at = 0.0
+_LOOP_SAVE_EVERY = 3.0  # seconds: a live run sends several events a second
+_LOOP_TEXT_LIMIT = 20_000
+_LOOP_DROPPABLE = ("model_chunk", "model_call_start", "rate_limit_wait")
+
+
+def _chunk_key(ev: dict) -> tuple:
+    return ev.get("role"), ev.get("module"), ev.get("attempt"), ev.get("call")
+
+
+def _record_loop_event(ev: dict, run_id: str) -> None:
+    global _loop_saved_at
+    with _loop_lock:
+        r = _loop_runs.get(run_id)
+        if not r:
+            return
+        ev_type = ev.get("type")
+        events = r["events"]
+        if ev_type == "model_chunk":
+            for prev in reversed(events):
+                if _chunk_key(prev) == _chunk_key(ev):
+                    if prev.get("type") == "model_chunk" and prev.get("kind") == ev.get("kind"):
+                        prev["text"] = ((prev.get("text") or "") + (ev.get("text") or ""))[-_LOOP_TEXT_LIMIT:]
+                        return
+                    if prev.get("type") != "model_chunk":
+                        break
+            events.append(dict(ev))
+            return  # live text is only kept in memory
+        if ev_type == "model_call":
+            # The finished call holds the whole text, so the live pieces can go.
+            events[:] = [e for e in events
+                         if not (e.get("type") == "model_chunk" and _chunk_key(e) == _chunk_key(ev))]
+            ev = {**ev, "reply": str(ev.get("reply") or "")[-_LOOP_TEXT_LIMIT:],
+                  "thinking": str(ev.get("thinking") or "")[-_LOOP_TEXT_LIMIT:]}
+        events.append(ev)
+        if len(events) > _LOOP_MAX_EVENTS:
+            spare = next((i for i, e in enumerate(events) if e.get("type") in _LOOP_DROPPABLE), None)
+            if spare is not None:
+                del events[spare]
+        if ev_type == "report":
+            r["report"] = ev
+        if ev_type in ("report", "run_end"):
+            if r["status"] == "running":
+                r["status"] = "passed" if ev.get("passed") else "failed"
+            r["ended_at"] = time.time()
+        elif ev_type == "error":
+            if r["status"] == "running":
+                r["status"] = "error"
+            r["ended_at"] = time.time()
+        if ev_type in ("report", "run_end", "error", "module_done", "autopilot_plan", "autopilot_applied") \
+                or time.time() - _loop_saved_at >= _LOOP_SAVE_EVERY:
+            _loop_saved_at = r["saved_at"] = time.time()
+            _save_loop_state_locked(run_id)
+
+
+@app.route("/api/coding_loop/runs", methods=["GET"])
+def coding_loop_runs():
+    """Return history summary of coding loop runs (optionally filtered by session_id)."""
+    sid = str(request.args.get("session_id") or "").strip()
+    with _loop_lock:
+        _ensure_loop_loaded_locked()
+        ordered = sorted(_loop_runs.values(), key=lambda x: x.get("started_at", 0.0), reverse=True)
+        if sid:
+            ordered = [r for r in ordered if r.get("session_id") == sid]
+        latest = ordered[0]["run_id"] if ordered else ""
+        resp = jsonify({
+            "latest_id": latest if sid else _loop_latest_id,
+            "runs": [_run_summary(r) for r in ordered],
+        })
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/coding_loop/status", methods=["GET"])
+def coding_loop_status():
+    """Return full state/events for one coding loop run (scoped by session_id when provided)."""
+    req_id = str(request.args.get("run_id") or "").strip()
+    sid = str(request.args.get("session_id") or "").strip()
+    with _loop_lock:
+        _ensure_loop_loaded_locked()
+        if req_id and req_id in _loop_runs:
+            rid = req_id
+        elif sid:
+            matching = sorted(
+                (r for r in _loop_runs.values() if r.get("session_id") == sid),
+                key=lambda x: x.get("started_at", 0.0),
+                reverse=True,
+            )
+            rid = matching[0]["run_id"] if matching else ""
+        else:
+            rid = _loop_latest_id
+        r = _loop_runs.get(rid)
+        if not r:
+            data = {"run_id": "", "session_id": sid, "status": "idle", "feature": "", "language": "",
+                    "modular": False, "started_at": 0.0, "ended_at": 0.0, "events": [], "report": None}
+        else:
+            data = {
+                "run_id": r["run_id"],
+                "session_id": r.get("session_id", ""),
+                "status": r["status"],
+                "feature": r["feature"],
+                "language": r["language"],
+                "modular": r["modular"],
+                "started_at": r["started_at"],
+                "ended_at": r["ended_at"],
+                "events": list(r["events"]),
+                "report": r["report"],
+            }
+    resp = jsonify(data)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/coding_loop/stop", methods=["POST"])
+def coding_loop_stop():
+    """Signal one active coding loop run (or latest) to stop cleanly."""
+    payload = request.get_json(silent=True) or {}
+    req_id = str(payload.get("run_id") or "").strip()
+    with _loop_lock:
+        _ensure_loop_loaded_locked()
+        rid = req_id if req_id in _loop_runs else _loop_latest_id
+        r = _loop_runs.get(rid)
+        if not r or r["status"] != "running":
+            return jsonify({"ok": True, "status": r["status"] if r else "idle", "run_id": rid})
+        ev_stop = _loop_stops.get(rid)
+        if ev_stop:
+            ev_stop.set()
+        r["status"] = "stopped"
+        r["ended_at"] = time.time()
+        r["events"].append({
+            "type": "run_end",
+            "passed": False,
+            "seconds": round(max(0.0, time.time() - (r["started_at"] or time.time())), 2),
+            "total_api_calls": sum(1 for e in r["events"] if e.get("type") == "model_call"),
+            "counts": {},
+            "test_defs": 0,
+            "error": "Stopped by user.",
+        })
+        _save_loop_state_locked()
+    return jsonify({"ok": True, "status": "stopped", "run_id": rid})
+
+
+@app.route("/api/coding_loop/clear", methods=["POST"])
+def coding_loop_clear():
+    """Remove one run from history (or clear all when no run_id is given)."""
+    global _loop_latest_id
+    payload = request.get_json(silent=True) or {}
+    req_id = str(payload.get("run_id") or "").strip()
+    with _loop_lock:
+        _ensure_loop_loaded_locked()
+        for rid in [req_id] if req_id in _loop_runs else list(_loop_runs):
+            _forget_loop_run_locked(rid)
+        if _loop_latest_id not in _loop_runs:
+            _loop_latest_id = max(_loop_runs, key=lambda k: _loop_runs[k].get("started_at", 0.0), default="")
+    return jsonify({"ok": True, "latest_id": _loop_latest_id})
+
+
 @app.route("/api/coding_loop/run", methods=["POST"])
 def coding_loop_run():
-    """Stream progress and final report for an end-to-end coding loop run."""
+    """Launch a new coding loop run (supports multiple concurrent runs + history)."""
+    global _loop_latest_id
     data = request.get_json(silent=True) or {}
     feature = str(data.get("feature") or "").strip()
     language = str(data.get("language") or "python").strip().lower()
@@ -1574,13 +1850,45 @@ def coding_loop_run():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
+    stop_event = threading.Event()
+    with _loop_lock:
+        _ensure_loop_loaded_locked()
+        run_id = f"{int(time.time() * 1000)}_{len(_loop_runs) + 1}"
+        _loop_stops[run_id] = stop_event
+        _loop_runs[run_id] = {
+            "run_id": run_id,
+            "session_id": sid,
+            "status": "running",
+            "feature": feature,
+            "language": lang,
+            "modular": modular,
+            "started_at": time.time(),
+            "ended_at": 0.0,
+            "events": [{"type": "run_meta", "run_id": run_id, "feature": feature}],
+            "report": None,
+        }
+        _loop_latest_id = run_id
+        _save_loop_state_locked()
+
     event_queue: "queue.Queue" = queue.Queue()
     sentinel = object()
+    event_queue.put_nowait({"type": "run_meta", "run_id": run_id, "session_id": sid, "feature": feature})
+
+    def emit(ev):
+        _record_loop_event(ev, run_id)
+        try:
+            event_queue.put_nowait(ev)
+        except Exception:
+            pass
 
     def make_main():
+        if stop_event.is_set():
+            raise InterruptedError("Stopped by user.")
         return models_hub.client("main")
 
     def make_reviewer():
+        if stop_event.is_set():
+            raise InterruptedError("Stopped by user.")
         return models_hub.client("reviewer") or models_hub.client("main")
 
     def make_reporter():
@@ -1605,7 +1913,7 @@ def coding_loop_run():
                     max_workers=int(data.get("max_workers") or 4),
                     max_fix_rounds=int(data.get("max_fix_rounds") or 3),
                     allow_local=bool(data.get("allow_local", False)),
-                    on_event=event_queue.put,
+                    on_event=emit,
                 )
                 lines = [
                     f"Wave build {'PASSED' if wave.passed else 'FAILED'} in {wave.total_seconds}s "
@@ -1620,7 +1928,7 @@ def coding_loop_run():
                     )
                 if wave.final_verifier_feedback:
                     lines.extend(["", f"Verifier: {wave.final_verifier_feedback[:600]}"])
-                event_queue.put({
+                emit({
                     "type": "report",
                     "passed": wave.passed,
                     "exit_code": wave.final_exit_code,
@@ -1635,10 +1943,10 @@ def coding_loop_run():
                     verifier_factory=make_reviewer,
                     reporter_factory=make_reporter,
                     config=cfg,
-                    on_event=event_queue.put,
+                    on_event=emit,
                 )
                 report = loop.run(ws, feature, lang)
-                event_queue.put({
+                emit({
                     "type": "report",
                     "passed": report.passed,
                     "exit_code": report.final_exit_code,
@@ -1647,8 +1955,10 @@ def coding_loop_run():
                     "report_text": report.report_text,
                     "duration_s": report.duration_s,
                 })
+        except InterruptedError:
+            pass
         except Exception as exc:
-            event_queue.put({"type": "error", "message": str(exc)})
+            emit({"type": "error", "message": str(exc)})
         finally:
             event_queue.put(sentinel)
 
@@ -1665,6 +1975,318 @@ def coding_loop_run():
     response = Response(stream_with_context(stream()), mimetype="application/x-ndjson")
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+def _autopilot_request():
+    """The project folder, idea and language of an autopilot request, or an error reply."""
+    from core.agent.coding_loop import normalize_language, require_big_model
+    data = request.get_json(silent=True) or {}
+    idea = str(data.get("idea") or "").strip()
+    sid = get_current_session_id()
+    ws = get_session_workspace(sid)
+    if not ws:
+        return None, (jsonify({"error": "Choose a project folder first."}), 400)
+    if not idea:
+        return None, (jsonify({"error": "Describe what you want first."}), 400)
+    try:
+        lang = normalize_language(str(data.get("language") or "python"))
+        require_big_model(models_hub.client("main"))
+    except (ValueError, ModelError) as exc:
+        return None, (jsonify({"error": str(exc)}), 400)
+    return (data, idea, lang, sid, Path(ws)), None
+
+
+@app.route("/api/autopilot/questions", methods=["POST"])
+def autopilot_questions():
+    req, error = _autopilot_request()
+    if error:
+        return error
+    data, idea, lang, sid, ws = req
+    from core.agent.coding_loop.autopilot import Stopped, ask_questions
+    from core.agent.coding_loop.planning_jobs import stoppable
+    jobs = _planning()
+    record, stop = jobs.begin(sid, "questions", _planning_about(data, idea, lang))
+    try:
+        questions = ask_questions(stoppable(lambda: models_hub.client("main"), stop), idea, ws)
+    except Stopped:
+        return jsonify({"error": "Stopped."}), 409
+    except (ValueError, ModelError) as exc:
+        jobs.finish(sid, record, "error", message=str(exc))
+        return jsonify({"error": str(exc)}), 502
+    if not jobs.finish(sid, record, questions=questions):
+        return jsonify({"error": "Stopped."}), 409
+    return jsonify({"questions": questions})
+
+
+@app.route("/api/autopilot/plan", methods=["POST"])
+def autopilot_plan():
+    req, error = _autopilot_request()
+    if error:
+        return error
+    data, idea, lang, sid, ws = req
+    from core.agent.coding_loop.autopilot import make_plan
+    from core.agent.coding_loop.modes import pick_mode
+    data["mode"] = pick_mode(str(data.get("mode") or "auto"), idea)
+    if data.get("stream") and not data.get("previous"):
+        return _stream_team_plan(data, idea, lang, ws, sid)
+    try:
+        plan = make_plan(lambda: models_hub.client("main"), idea, ws, lang, data["mode"],
+                         answers=data.get("answers") or [], previous=data.get("previous"),
+                         feedback=str(data.get("feedback") or "").strip())
+    except (ValueError, ModelError) as exc:
+        return jsonify({"error": str(exc)}), 502
+    return jsonify({"plan": plan})
+
+
+_draft_lock = threading.Lock()
+
+
+def _drafts_path() -> Path:
+    return _loop_state_file.parent / "autopilot_drafts.json"
+
+
+def _read_drafts() -> dict:
+    try:
+        return json.loads(_drafts_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _set_draft(session_id: str, draft) -> None:
+    with _draft_lock:
+        drafts = _read_drafts()
+        if draft:
+            drafts[session_id] = draft
+        elif drafts.pop(session_id, None) is None:
+            return
+        _write_json(_drafts_path(), drafts)
+
+
+_planning_jobs = None
+
+
+def _planning():
+    """The questions and planning records, one per chat, beside the other Autopilot files."""
+    global _planning_jobs
+    if _planning_jobs is None:
+        from core.agent.coding_loop.planning_jobs import Jobs
+        _planning_jobs = Jobs(lambda: _loop_state_file.parent / "planning")
+    return _planning_jobs
+
+
+def _planning_about(data: dict, idea: str, lang: str) -> dict:
+    return {"idea": idea, "language": lang, "mode": data.get("mode") or "auto", "auto": bool(data.get("auto")),
+            "answers": data.get("answers") or []}
+
+
+@app.route("/api/autopilot/planning")
+def autopilot_planning():
+    """What is being asked or planned for this chat, or was, so a reloaded page can pick it up."""
+    response = jsonify({"planning": _planning().get(get_current_session_id())})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/autopilot/stop_planning", methods=["POST"])
+def autopilot_stop_planning():
+    _planning().clear(get_current_session_id())
+    return jsonify({"ok": True})
+
+
+def _stream_team_plan(data: dict, idea: str, lang: str, ws: Path, sid: str):
+    """Plan with the whole department, saying who is doing what as it goes."""
+    from core.agent.coding_loop.autopilot import lessons_text
+    from core.agent.coding_loop.team import make_team_plan
+    from core.agent.coding_loop.planning_jobs import stoppable
+    events: "queue.Queue" = queue.Queue()
+    jobs = _planning()
+    record, stop = jobs.begin(sid, "plan", _planning_about(data, idea, lang))
+
+    def heard(event):
+        jobs.member(sid, record, event)
+        events.put(event)
+
+    def job():
+        try:
+            plan = make_team_plan(
+                stoppable(lambda: models_hub.client("main"), stop),
+                stoppable(lambda: models_hub.client("reviewer") or models_hub.client("main"), stop),
+                idea, ws, lang, answers=data.get("answers") or [], on_team=heard,
+                mode=data["mode"], web=web_access, lessons=lessons_text(_loop_state_file.parent / "lessons.json", ws.resolve()))
+            jobs.finish(sid, record, plan=plan)
+            events.put({"type": "plan", "plan": plan})
+        except Exception as exc:
+            app.logger.debug("Planning failed", exc_info=True)
+            jobs.finish(sid, record, "error", message=str(exc))
+            events.put({"type": "error", "message": str(exc)})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=job, daemon=True).start()
+
+    def stream():
+        while (item := events.get()) is not None:
+            yield json.dumps(item, ensure_ascii=False) + "\n"
+
+    response = Response(stream_with_context(stream()), mimetype="application/x-ndjson")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/autopilot/draft", methods=["GET", "POST"])
+def autopilot_draft():
+    """What this chat has typed, answered and planned but not started."""
+    sid = get_current_session_id()
+    if request.method == "GET":
+        with _loop_lock:  # while a build runs, a half-typed form must not be shown over it
+            building = any(r.get("session_id") == sid and r.get("status") == "running" for r in _loop_runs.values())
+        response = jsonify({"draft": None if building else _read_drafts().get(sid)})
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    draft = json_body().get("draft")
+    if draft is not None and (not isinstance(draft, dict) or len(json.dumps(draft)) > 3_000_000):
+        return jsonify({"error": "That draft cannot be saved."}), 400
+    _set_draft(sid, draft)
+    return jsonify({"ok": True})
+
+
+def _name_chat_after(session_id: str, idea: str) -> None:
+    """A chat still called "Session ..." takes the name of the task it is building."""
+    db = SessionLocal()
+    try:
+        chat = db.query(SessionModel).filter(SessionModel.session_id == session_id).first()
+        if chat and chat.name.startswith("Session "):
+            chat.name = " ".join(idea.split())[:60]
+            db.commit()
+    finally:
+        db.close()
+
+
+def _autopilot_statuses() -> dict:
+    """The state of each chat's latest Autopilot run."""
+    with _loop_lock:
+        _ensure_loop_loaded_locked()
+        ordered = sorted(_loop_runs.values(), key=lambda r: r.get("started_at", 0.0))
+        return {r.get("session_id"): r["status"] for r in ordered if r.get("autopilot")}
+
+
+@app.route("/api/autopilot/run", methods=["POST"])
+def autopilot_run():
+    """Build an approved plan; progress is streamed and kept with the other loop runs."""
+    global _loop_latest_id
+    req, error = _autopilot_request()
+    if error:
+        return error
+    data, idea, lang, sid, ws = req
+    from core.agent.coding_loop.autopilot import Autopilot, follow_up_plan, normalize_plan
+    from core.agent.coding_loop.hunt import plan_for_board, run_bug_hunt
+    swarm = data.get("mode") in ("find", "fix")  # chosen by name: no plan to approve
+    from core.agent.coding_loop.modes import pick_mode, run_until_done
+    from core.agent.coding_loop.qa_dept import inspect
+    mode = pick_mode(str(data.get("mode") or "auto"), idea)
+    try:
+        plan = plan_for_board(idea, data.get("mode") == "fix", ws, web_access is not None) if swarm else normalize_plan(data.get("plan"), ws, lang)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    plan["request"] = idea
+
+    stop_event = threading.Event()
+    with _loop_lock:
+        _ensure_loop_loaded_locked()
+        if any(r.get("autopilot") and r.get("workspace") == str(ws) and r["status"] == "running"
+               for r in _loop_runs.values()):
+            return jsonify({"error": "A build is already running on this project."}), 409
+        run_id = f"{int(time.time() * 1000)}_{len(_loop_runs) + 1}"
+        _loop_stops[run_id] = stop_event
+        _loop_runs[run_id] = {
+            "run_id": run_id, "session_id": sid, "status": "running", "feature": idea,
+            "language": lang, "modular": True, "autopilot": True, "workspace": str(ws),
+            "started_at": time.time(), "ended_at": 0.0, "report": None,
+            "events": [{"type": "run_meta", "run_id": run_id, "feature": idea}],
+        }
+        _loop_latest_id = run_id
+        _save_loop_state_locked(run_id)
+    _set_draft(sid, None)
+    _planning().clear(sid)
+    _name_chat_after(sid, idea)
+
+    event_queue: "queue.Queue" = queue.Queue()
+    sentinel = object()
+    event_queue.put_nowait({"type": "run_meta", "run_id": run_id, "session_id": sid, "feature": idea})
+
+    def emit(ev):
+        _record_loop_event(ev, run_id)
+        event_queue.put_nowait(ev)
+
+    team = data.get("team")
+    if isinstance(team, dict) and team and len(json.dumps(team)) <= 3_000_000:
+        emit({"type": "meeting", "team": team})  # so the planning room is there after a reload
+
+    def job():
+        try:
+            main = lambda: models_hub.client("main")
+            reviewer = lambda: models_hub.client("reviewer") or models_hub.client("main")
+
+            def engine(carry):
+                return Autopilot(
+                    ws, lang, main, reviewer, on_event=emit, stop=stop_event, mode=mode, carry=carry,
+                    supervise=mode != "quick",
+                    max_workers=int(data.get("max_workers") or 6),
+                    backup_dir=_loop_state_file.parent / "loop_backups" / run_id,
+                    keep_dir=_loop_state_file.parent / "autopilot_work",
+                    lessons_file=_loop_state_file.parent / "lessons.json")
+
+            def next_plan(done, report):
+                emit({"type": "team", "id": "lead", "name": "Tech lead", "state": "running", "text": report})
+                return follow_up_plan(main, done, report, ws, lang)
+
+            def qa(first):
+                if stop_event.is_set():
+                    return [], []
+                budget = min(int((getattr(main(), "num_ctx", 0) or 32768) * 1.6), 160_000)
+                return inspect(reviewer, idea, ws, budget, emit, improvements=first and mode == "deep", mode=mode)
+
+            if swarm:
+                emit({"type": "report", **run_bug_hunt(
+                    mode == "fix", reviewer, lambda: engine(None), ws, lang, data.get("focus") or "", emit,
+                    stop_event, web=web_access)})
+            else:
+                emit({"type": "report", **run_until_done(engine, plan, mode, next_plan, stop_event, qa)})
+        except Exception as exc:
+            app.logger.debug("Autopilot run failed", exc_info=True)
+            emit({"type": "error", "message": str(exc)})
+        finally:
+            event_queue.put(sentinel)
+
+    threading.Thread(target=job, daemon=True).start()
+
+    def stream():
+        while True:
+            item = event_queue.get()
+            if item is sentinel:
+                break
+            yield json.dumps(item, ensure_ascii=False, default=str) + "\n"
+
+    response = Response(stream_with_context(stream()), mimetype="application/x-ndjson")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/autopilot/undo", methods=["POST"])
+def autopilot_undo():
+    """Put back the files one build changed."""
+    run_id = str((request.get_json(silent=True) or {}).get("run_id") or "")
+    with _loop_lock:
+        _ensure_loop_loaded_locked()
+        run = _loop_runs.get(run_id)
+    if not run or not run.get("autopilot"):
+        return jsonify({"error": "There is nothing to undo for this run."}), 404
+    from core.agent.coding_loop.autopilot import undo
+    try:
+        restored, skipped = undo(Path(run["workspace"]), _loop_state_file.parent / "loop_backups" / run_id)
+    except (OSError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"restored": restored, "skipped": skipped})
 
 
 _warming = threading.Lock()

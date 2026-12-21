@@ -57,6 +57,8 @@ NO_FOLDER_NEEDED = ("Error: not run. write_file and rename_file make new folders
                     "if an empty folder is wanted, send this command again.")
 
 DEFAULT_LINE_COUNT = 250
+CLOUD_LINE_COUNT = 2000
+CLOUD_MAX_RESULT_TOKENS = 100000
 MAX_LISTED_FILES = 200
 MAX_MATCHES = 50
 NOTE_TOKENS = 100  # room for the "this is only part of the file" notes
@@ -231,8 +233,10 @@ def limit_text(text: str, max_tokens: int) -> str:
     return text[:keep] + "\n[... result cut off; ask for a smaller part ...]"
 
 
-def result_limit_for(num_ctx: int) -> int:
-    """One tool result may fill up to 30% of the context window."""
+def result_limit_for(num_ctx: int, cloud: bool = False) -> int:
+    """One tool result may fill up to 30% locally, or 50% (up to 100k tokens) on cloud."""
+    if cloud:
+        return min(CLOUD_MAX_RESULT_TOKENS, max(500, int(num_ctx * 0.5)))
     return min(MAX_RESULT_TOKENS, max(500, int(num_ctx * 0.3)))
 
 
@@ -441,12 +445,14 @@ class ToolBox:
     def __init__(self, db, session_id: str, workspace: Optional[Path], mcp_manager,
                  max_result_tokens: int = 2500, request: str = "", commands: bool = True,
                  permissions=None, may_start: bool = False, web=None, worker=None,
-                 browser=None):
+                 browser=None, cloud: bool = False):
         self.db = db
         self.session_id = session_id
         self.workspace = workspace
         self.mcp = mcp_manager
         self.max_result_tokens = max_result_tokens
+        self.cloud = bool(cloud)
+        self.default_line_count = CLOUD_LINE_COUNT if self.cloud else DEFAULT_LINE_COUNT
         self.commands = commands
         self.permissions = permissions  # what may happen without asking; None asks for all
         self.may_start = may_start      # whether someone can run an allowed command
@@ -585,7 +591,9 @@ class ToolBox:
         return ToolOutcome(self._limit(text))
 
     def _read_file(self, path: str, start_line: int = 1,
-                   line_count: int = DEFAULT_LINE_COUNT) -> ToolOutcome:
+                   line_count: Optional[int] = None) -> ToolOutcome:
+        if line_count is None:
+            line_count = self.default_line_count
         lines = read_workspace_file(self.workspace, path).splitlines(keepends=True)
         if not lines:
             return ToolOutcome(f"{path} is empty.")

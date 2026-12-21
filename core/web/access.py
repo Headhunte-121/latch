@@ -90,12 +90,12 @@ class Web:
             raise WebError("The search is too long. Use a few words.")
         return {"query": query}
 
-    def search(self, query: str) -> Tuple[str, List[Dict[str, str]]]:
+    def search(self, query: str, deep: bool = False) -> Tuple[str, List[Dict[str, str]]]:
         service = self.search_service()
         if not service:
             raise WebError("No search service is set up.")
         key = (self.keys(service.key_env) or "").strip()
-        return service.label, self.searcher(service, key, query)
+        return service.label, self.searcher(service, key, query, *([True] if deep else []))
 
     def cached(self, session_id: str, url: str) -> Optional[Page]:
         with self._lock:

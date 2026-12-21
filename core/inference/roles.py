@@ -22,7 +22,7 @@ from .base import ModelError, key_problem
 
 ROLES = ("main", "fallback", "reviewer", "helper", "worker")
 LOCAL_CONTEXT_CHOICES = (4096, 8192, 16384, 32768, 65536, 131072)
-CLOUD_CONTEXT_CHOICES = (8192, 16384, 32768, 65536, 131072)
+CLOUD_CONTEXT_CHOICES = (8192, 16384, 32768, 65536, 131072, 262144, 524288, 1000000)
 MODEL_LIST_SECONDS = 600
 _MODEL_NAME = re.compile(r"[A-Za-z0-9~][A-Za-z0-9._:/@+~-]{0,199}")
 

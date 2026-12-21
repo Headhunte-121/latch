@@ -85,8 +85,12 @@ def _identity(model) -> tuple:
     return getattr(model, "provider", "ollama"), getattr(model, "model", "")
 
 
+def _is_cloud_model(model) -> bool:
+    return getattr(model, "provider", "ollama") != "ollama"
+
+
 def _result_limit(model) -> int:
-    return result_limit_for(model.num_ctx)
+    return result_limit_for(model.num_ctx, cloud=_is_cloud_model(model))
 
 
 def _used_browser(messages: List[Dict[str, Any]]) -> bool:
@@ -341,8 +345,9 @@ class Agent:
                 reply = None
                 waited = retried = False
                 while True:
-                    # Keep a quarter of the window free for the reply.
-                    budget = int(model.num_ctx * 0.75 / correction) - fixed
+                    # Keep a quarter of the window free locally; cloud keeps more before trimming.
+                    fraction = 0.90 if _is_cloud_model(model) else 0.75
+                    budget = int(model.num_ctx * fraction / correction) - fixed
                     messages, trimmed = yield from self._conversation(db, session_id,
                                                                       max(500, budget), run)
                     if has_images(messages) and not checked:
@@ -392,6 +397,8 @@ class Agent:
                             waited = retried = blind = checked = False
                             correction = 1.0
                             toolbox.max_result_tokens = _result_limit(model)
+                            toolbox.cloud = _is_cloud_model(model)
+                            toolbox.default_line_count = 2000 if toolbox.cloud else 250
                             yield {"type": "notice", "message":
                                    f"{exc} Switching to {_identity(model)[1]} for the rest of "
                                    "this reply."}
@@ -724,11 +731,13 @@ class Agent:
     def _setup(self, db, session_id: str, workspace: Optional[Path], model):
         """The permissions, tools, tool definitions and system prompt for a model call."""
         permissions = Permissions(db, session_id, workspace)
+        cloud = _is_cloud_model(model)
         toolbox = ToolBox(db, session_id, workspace, self.mcp,
                           request=latest_request(session_rows(db, session_id)),
                           max_result_tokens=_result_limit(model), commands=self.commands,
                           permissions=permissions, may_start=self.start_command is not None,
-                          web=self.web, worker=self.worker, browser=self.browser)
+                          web=self.web, worker=self.worker, browser=self.browser,
+                          cloud=cloud)
         specs = toolbox.specs()
         run = stepping.copy_running(db, session_id)
         if run and run.get("qa"):  # testing: only the browser, only the site named, no asking
@@ -740,7 +749,7 @@ class Agent:
                                      planning=permissions.planning(),
                                      keep_for=session_id,
                                      web=toolbox.web_tools(), worker=toolbox.worker is not None,
-                                     browser=toolbox.has_browser())
+                                     browser=toolbox.has_browser(), cloud=cloud)
         return permissions, toolbox, specs, system
 
     def warm(self, session_id: str, workspace: Optional[Path]) -> bool:
@@ -758,7 +767,8 @@ class Agent:
             rows = session_rows(db, session_id)
             correction = _last_correction(rows, _identity(self.model)[1])
             fixed = estimate_tokens(system) + estimate_tokens(specs)
-            budget = int(self.model.num_ctx * 0.75 / correction) - fixed
+            fraction = 0.90 if _is_cloud_model(self.model) else 0.75
+            budget = int(self.model.num_ctx * fraction / correction) - fixed
             messages, _ = fit_to_budget(to_messages(rows), max(500, budget))
             messages = with_image_data(db, session_id, messages)
         finally:

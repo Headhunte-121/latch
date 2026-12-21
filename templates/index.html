@@ -16,6 +16,9 @@
   <!-- Highlight.js for Syntax Highlighting -->
   <link rel="stylesheet" href="/static/vendor/highlight/github-dark.min.css" id="hljsTheme">
   <script nonce="{{ nonce }}" src="/static/vendor/highlight/highlight.min.js"></script>
+  <script nonce="{{ nonce }}" src="/static/loop_events.js"></script>
+  <script nonce="{{ nonce }}" src="/static/office.js" defer></script>
+  <script nonce="{{ nonce }}" src="/static/autopilot.js" defer></script>
 
   <style>
     :root {
@@ -287,45 +290,6 @@
     .tab-btn { background: transparent; border: 0; border-radius: 8px; padding: 5px 7px; color: var(--muted); cursor: pointer; white-space: nowrap; font-size: 13px; }
     .tab-btn.active { background: var(--surface); color: var(--text); font-weight: 600; }
     .tabs .close { margin-left: auto; flex-shrink: 0; }
-    /* ---------- visual coding loop dashboard ---------- */
-    .loop-log { font-family: var(--mono, monospace); font-size: 11.5px; line-height: 1.45; max-height: 180px; overflow-y: auto; white-space: pre-wrap; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 6px; }
-    .loop-log .ev-pass { color: var(--ok, #3fb950); }
-    .loop-log .ev-fail { color: var(--bad, #f85149); }
-    .loop-log .ev-warn { color: var(--warn, #d29922); }
-    .loop-report { font-family: var(--mono, monospace); font-size: 12px; line-height: 1.45; white-space: pre-wrap; margin: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px; min-height: 44px; overflow-x: auto; }
-    .loop-pipeline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); margin-bottom: 10px; }
-    .loop-stage { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 3px 7px; transition: border-color .15s, background .15s, color .15s; }
-    .loop-stage b { color: var(--text); font-weight: 600; }
-    .loop-stage.active { border-color: var(--accent); background: rgba(96, 165, 250, 0.16); color: var(--text); }
-    .loop-stage.done { border-color: var(--ok, #3fb950); color: var(--ok, #3fb950); }
-    .loop-stage.fail { border-color: var(--bad, #f85149); color: var(--bad, #f85149); }
-    .loop-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
-    .loop-stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; }
-    .loop-stat small { display: block; font-size: 11px; color: var(--muted); }
-    .loop-stat strong { display: block; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
-    .loop-modules { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
-    .loop-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
-    .loop-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 12.5px; }
-    .loop-card-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-family: var(--mono, monospace); }
-    .loop-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--muted); display: inline-block; flex-shrink: 0; }
-    .loop-dot.running { background: var(--warn, #d29922); animation: loopPulse 1.2s ease-in-out infinite; }
-    .loop-dot.passed { background: var(--ok, #3fb950); }
-    .loop-dot.failed { background: var(--bad, #f85149); }
-    @keyframes loopPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-    .loop-bar { width: 100%; height: 6px; border-radius: 999px; background: var(--side); overflow: hidden; margin-bottom: 8px; }
-    .loop-bar-fill { height: 100%; background: var(--accent); transition: width .25s ease, background .2s; }
-    .loop-bar-fill.passed { background: var(--ok, #3fb950); }
-    .loop-bar-fill.failed { background: var(--bad, #f85149); }
-    .loop-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
-    .loop-task { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; padding: 4px 6px; border-radius: 6px; background: var(--side); border: 1px solid var(--border); }
-    .loop-task-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .loop-pill { font-family: var(--mono, monospace); font-size: 11px; padding: 1px 6px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; background: var(--surface); color: var(--muted); border: 1px solid var(--border); }
-    .loop-pill.passed { color: var(--ok, #3fb950); border-color: var(--ok, #3fb950); }
-    .loop-pill.failed { color: var(--bad, #f85149); border-color: var(--bad, #f85149); }
-    .loop-pill.running { color: var(--warn, #d29922); border-color: var(--warn, #d29922); }
-    .loop-details { margin-top: 8px; font-size: 12px; color: var(--muted); }
-    .loop-details summary { cursor: pointer; user-select: none; }
-    .loop-report-head { display: flex; align-items: center; justify-content: space-between; margin: 12px 0 6px; }
     .tab-content { flex: 1; overflow-y: auto; display: none; padding: 12px; }
     .tab-content.active { display: block; }
     .row { display: flex; gap: 8px; margin-bottom: 8px; }
@@ -484,47 +448,7 @@
       </div>
 
       <div id="tab-loop" class="tab-content">
-        <div class="section-title" style="margin-top:0">Coding loop</div>
-        <p class="tab-help">End-to-end feature builder using your configured big model. Runs in an isolated worktree and never commits or pushes.</p>
-        <div id="loopPipeline" class="loop-pipeline">
-          <span class="loop-stage" data-stage="planner" title="Splits the feature into small tasks with checkable done-when criteria (read-only)"><b>Planner</b></span>
-          <span class="loop-stage" data-stage="tester" title="Writes tests from the plan without seeing source code (test files only)"><b>Tester</b></span>
-          <span class="loop-stage" data-stage="coder" title="Implements source code only; blocked from touching tests or test configs"><b>Coder</b></span>
-          <span class="loop-stage" data-stage="runner" title="Plain code runs pytest or node --test and verifies test counts"><b>Runner</b></span>
-          <span class="loop-stage" data-stage="verifier" title="Fresh model compares diff + test output against the plan"><b>Verifier</b></span>
-          <span class="loop-stage" data-stage="fixer" title="Fixes failing source code or flags BAD_TEST back to Tester"><b>Fixer</b></span>
-          <span class="loop-stage" data-stage="reporter" title="Summarizes results, counts, files changed, and what is not done"><b>Reporter</b></span>
-        </div>
-        <textarea id="loopFeature" class="field" rows="3" placeholder="Describe the feature to build..." style="width:100%;resize:vertical;margin-bottom:8px"></textarea>
-        <div class="row" style="gap:6px;margin-bottom:8px">
-          <select id="loopLanguage" class="field" aria-label="Language" style="flex:1">
-            <option value="python">Python (pytest)</option>
-            <option value="javascript">JavaScript (node --test)</option>
-          </select>
-          <label class="steps-switch" title="Split large features into parallel independent modules">
-            <input id="loopModular" type="checkbox" checked> Parallel
-          </label>
-        </div>
-        <div class="row" style="gap:6px;margin-bottom:10px">
-          <button id="loopRunBtn" class="btn primary small" style="flex:1">Run coding loop</button>
-          <button id="loopStopBtn" class="btn small" hidden>Stop</button>
-        </div>
-        <div class="loop-stats">
-          <div class="loop-stat"><small>Modules</small><strong id="loopStatModules">—</strong></div>
-          <div class="loop-stat"><small>Tasks</small><strong id="loopStatTasks">—</strong></div>
-          <div class="loop-stat"><small>Tests</small><strong id="loopStatTests">—</strong></div>
-        </div>
-        <div id="loopStatus" class="muted" style="margin-bottom:8px">Ready. Uses your configured big model (local Ollama stays reporter-only).</div>
-        <div id="loopModules" class="loop-modules"></div>
-        <details class="loop-details">
-          <summary>Event log</summary>
-          <div id="loopLog" class="loop-log"></div>
-        </details>
-        <div class="loop-report-head">
-          <span class="section-title" style="margin:0">Report</span>
-          <span id="loopReportBadge" class="loop-pill">Idle</span>
-        </div>
-        <pre id="loopReport" class="loop-report">No run yet.</pre>
+        <div id="autopilotMount"></div>
       </div>
     </aside>
   </div>
@@ -624,8 +548,11 @@
           $("app").classList.remove("sidebar-open");
           renderSessions(sessions);
           await openSession();
+          // A chat that built something opens on its build; any other on the chat.
+          if (window.LatchLoopEvents) window.LatchLoopEvents[s.autopilot ? "openMain" : "closeMain"]();
         }));
-        node.append(el("span", "", s.name), el("small", "", folder || s.workspace));
+        const about = [folder || s.workspace, s.autopilot && `Autopilot ${s.autopilot}`].filter(Boolean).join(" · ");
+        node.append(el("span", "", s.name), el("small", "", about));
         node.lastChild.style.display = "block";
         const row = el("div", "session-row");
         row.append(node);
@@ -658,6 +585,7 @@
     }
 
     async function openSession() {
+      try { localStorage.setItem("latch_session", state.sessionId); } catch (e) { /* storage blocked */ }
       state.decisions = {};
       state.permissions = { mode: "ask", rules: [] };  // until this chat's own are loaded
       document.body.classList.remove("web-read");
@@ -1672,224 +1600,6 @@
       attempt(tab === "approvals" ? refreshApprovals : refreshTab);
     }
 
-    // --------------------------------------------------------- coding loop
-    let loopAbort = null;
-    let loopDash = { modules: {}, activeStage: "" };
-
-    function setLoopStage(stage, status = "active") {
-      loopDash.activeStage = stage;
-      document.querySelectorAll("#loopPipeline .loop-stage").forEach(node => {
-        node.classList.remove("active", "done", "fail");
-        if (node.dataset.stage === stage) node.classList.add(status);
-      });
-    }
-
-    function ensureLoopModule(name) {
-      if (!loopDash.modules[name]) {
-        loopDash.modules[name] = { name, status: "running", tasks: [], testsPassed: 0, testsTotal: 0 };
-      }
-      return loopDash.modules[name];
-    }
-
-    function renderLoopDashboard() {
-      const container = $("loopModules");
-      if (!container) return;
-      const mods = Object.values(loopDash.modules);
-      let totalTasks = 0, doneTasks = 0, testsPassed = 0, testsTotal = 0;
-      container.replaceChildren();
-      for (const m of mods) {
-        totalTasks += m.tasks.length;
-        const finished = m.tasks.filter(t => t.status === "passed" || t.status === "failed").length;
-        doneTasks += finished;
-        testsPassed += m.testsPassed;
-        testsTotal += m.testsTotal;
-        const pct = m.tasks.length ? Math.round((finished / m.tasks.length) * 100) : 0;
-
-        const card = el("div", "loop-card");
-        const head = el("div", "loop-card-head");
-        const title = el("div", "loop-card-title");
-        title.append(el("span", `loop-dot ${m.status}`), el("span", "", `[${m.name}]`));
-        head.append(title, el("span", "muted", `${finished} / ${m.tasks.length || "?"} tasks`));
-        card.append(head);
-
-        const bar = el("div", "loop-bar");
-        const fill = el("div", `loop-bar-fill ${m.status === "passed" ? "passed" : m.status === "failed" ? "failed" : ""}`);
-        fill.style.width = `${pct}%`;
-        bar.append(fill);
-        card.append(bar);
-
-        const ul = el("ul", "loop-tasks");
-        for (const t of m.tasks) {
-          const li = el("li", "loop-task");
-          li.append(el("span", "loop-task-name", `${t.id}. ${t.title}`));
-          const pillText = t.badge || (t.status === "passed" ? "PASS" : t.status === "failed" ? "FAIL" : t.status === "running" ? "Running" : "Pending");
-          li.append(el("span", `loop-pill ${t.status}`, pillText));
-          ul.append(li);
-        }
-        card.append(ul);
-        container.append(card);
-      }
-      $("loopStatModules").textContent = mods.length ? String(mods.length) : "—";
-      $("loopStatTasks").textContent = totalTasks ? `${doneTasks}/${totalTasks}` : "—";
-      $("loopStatTests").textContent = testsTotal ? `${testsPassed}/${testsTotal}` : "—";
-    }
-
-    function updateLoopDashboard(ev) {
-      const mName = ev.module || "main";
-      if (ev.type === "module_plan") {
-        setLoopStage("planner", "done");
-        (ev.modules || []).forEach(n => ensureLoopModule(n));
-      } else if (ev.type === "module_start") {
-        const m = ensureLoopModule(ev.name);
-        m.status = "running";
-      } else if (ev.type === "module_done") {
-        const m = ensureLoopModule(ev.name);
-        m.status = ev.passed ? "passed" : "failed";
-      } else if (ev.type === "plan") {
-        setLoopStage("planner", "done");
-        const m = ensureLoopModule(mName);
-        m.tasks = (ev.tasks || []).map(t => ({ id: t.id, title: t.title, status: "pending", badge: "Pending" }));
-      } else if (ev.type === "task_start") {
-        setLoopStage("coder", "active");
-        const m = ensureLoopModule(mName);
-        const t = m.tasks.find(x => x.id === ev.id);
-        if (t) { t.status = "running"; t.badge = "Coding…"; }
-      } else if (ev.type === "task_run") {
-        setLoopStage("runner", ev.passed ? "done" : "fail");
-        const m = ensureLoopModule(mName);
-        const c = ev.counts || {};
-        m.testsPassed = c.passed || 0;
-        m.testsTotal = c.total || 0;
-        const t = m.tasks.find(x => x.id === ev.id);
-        if (t) { t.status = "running"; t.badge = `${c.passed || 0}/${c.total || 0} r${ev.round}`; }
-      } else if (ev.type === "task_verify") {
-        setLoopStage("verifier", ev.passed ? "done" : "fail");
-        const m = ensureLoopModule(mName);
-        const t = m.tasks.find(x => x.id === ev.id);
-        if (t && !ev.passed) t.badge = `Fixing r${ev.round}`;
-      } else if (ev.type === "task_done") {
-        const m = ensureLoopModule(mName);
-        const t = m.tasks.find(x => x.id === ev.id);
-        if (t) {
-          t.status = ev.status === "passed" ? "passed" : "failed";
-          t.badge = t.status === "passed" ? `PASS${m.testsTotal ? " " + m.testsPassed + "/" + m.testsTotal : ""}` : "FAIL";
-        }
-      } else if (ev.type === "done") {
-        setLoopStage("reporter", ev.passed ? "done" : "fail");
-        const m = ensureLoopModule(mName);
-        m.status = ev.passed ? "passed" : "failed";
-      }
-      renderLoopDashboard();
-    }
-
-    function formatLoopEvent(ev) {
-      const mod = ev.module ? `[${ev.module}] ` : "";
-      if (ev.type === "module_plan") return `Modules: ${(ev.modules || []).join(", ")}`;
-      if (ev.type === "plan") return `${mod}Plan (${(ev.tasks || []).length}): ${(ev.tasks || []).map(t => t.title).join(" | ")}`;
-      if (ev.type === "module_start") return `Started module: ${ev.name}`;
-      if (ev.type === "module_done") return `Finished module: ${ev.name} (${ev.passed ? "PASS" : "FAIL"})`;
-      if (ev.type === "task_start") return `${mod}Task ${ev.id}: ${ev.title}`;
-      if (ev.type === "task_run") {
-        const c = ev.counts || {};
-        const extra = (ev.integrity_problems || []).length ? ` | ${ev.integrity_problems.join("; ")}` : "";
-        return `${mod}  Run r${ev.round}: ${ev.passed ? "PASS" : "FAIL"} exit=${ev.exit_code} (${c.passed || 0}/${c.total || 0})${extra}`;
-      }
-      if (ev.type === "task_verify") return `${mod}  Verify r${ev.round}: ${ev.passed ? "PASS" : "PROBLEMS"}`;
-      if (ev.type === "rate_limit_wait") return `${mod}  Rate limit: waiting ${Math.round(ev.seconds || 0)}s`;
-      if (ev.type === "task_done") return `${mod}  -> ${String(ev.status || "").toUpperCase()}`;
-      if (ev.type === "error") return `ERROR: ${ev.message}`;
-      if (ev.type === "done") return `${mod}Done: ${ev.passed ? "PASS" : "FAIL"} (${ev.duration_s}s)`;
-      return null;
-    }
-
-    async function runCodingLoopUI() {
-      const feature = $("loopFeature").value.trim();
-      const language = $("loopLanguage").value;
-      const modular = $("loopModular").checked;
-      if (!feature) { $("loopStatus").textContent = "Enter a feature description first."; return; }
-      if (!state.workspace) { $("loopStatus").textContent = "Choose a project folder first."; return; }
-      if (loopAbort) loopAbort.abort();
-      loopAbort = new AbortController();
-      loopDash = { modules: {}, activeStage: "planner" };
-      setLoopStage("planner", "active");
-      renderLoopDashboard();
-      $("loopLog").textContent = "";
-      $("loopReport").textContent = "Running…";
-      const badge = $("loopReportBadge");
-      badge.className = "loop-pill running";
-      badge.textContent = "Running";
-      $("loopStatus").textContent = "Running…";
-      $("loopRunBtn").disabled = true;
-      $("loopStopBtn").hidden = false;
-      try {
-        const res = await fetch("/api/coding_loop/run", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Session-ID": state.sessionId, ...(state.token ? { "X-Latch-Token": state.token } : {}) },
-          body: JSON.stringify({ feature, language, modular }),
-          signal: loopAbort.signal,
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-          $("loopStatus").textContent = err.error || `Error ${res.status}`;
-          $("loopReport").textContent = err.error || `Request failed with HTTP ${res.status}.`;
-          badge.className = "loop-pill failed";
-          badge.textContent = "Error";
-          return;
-        }
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() || "";
-          for (const line of lines) {
-            if (!line.trim()) continue;
-            const ev = JSON.parse(line);
-            if (ev.type === "report") {
-              $("loopStatus").textContent = `${ev.passed ? "PASS" : "FAIL"} · ${ev.duration_s}s`;
-              badge.className = `loop-pill ${ev.passed ? "passed" : "failed"}`;
-              badge.textContent = ev.passed ? "PASS" : "FAIL";
-              $("loopReport").textContent = ev.report_text || "";
-              const c = ev.counts || {};
-              if (c.total) $("loopStatTests").textContent = `${c.passed || 0}/${c.total}`;
-            } else if (ev.type === "error") {
-              $("loopStatus").textContent = `Error: ${ev.message}`;
-              $("loopReport").textContent = ev.message;
-              badge.className = "loop-pill failed";
-              badge.textContent = "Error";
-              if (loopDash.activeStage) setLoopStage(loopDash.activeStage, "fail");
-              const div = el("div", "ev-fail", `ERROR: ${ev.message}`);
-              $("loopLog").append(div);
-              $("loopLog").scrollTop = $("loopLog").scrollHeight;
-            } else {
-              updateLoopDashboard(ev);
-              const msg = formatLoopEvent(ev);
-              if (msg) {
-                let cls = "";
-                if (/\bPASS\b|-> PASSED/.test(msg)) cls = "ev-pass";
-                else if (/\bFAIL\b|\bERROR\b|PROBLEMS|-> FAILED/.test(msg)) cls = "ev-fail";
-                else if (/Rate limit/.test(msg)) cls = "ev-warn";
-                const div = el("div", cls, msg);
-                $("loopLog").append(div);
-                $("loopLog").scrollTop = $("loopLog").scrollHeight;
-              }
-            }
-          }
-        }
-      } catch (err) {
-        $("loopStatus").textContent = err.name === "AbortError" ? "Stopped." : `Error: ${err.message}`;
-        badge.className = "loop-pill failed";
-        badge.textContent = err.name === "AbortError" ? "Stopped" : "Error";
-      } finally {
-        $("loopRunBtn").disabled = false;
-        $("loopStopBtn").hidden = true;
-        loopAbort = null;
-      }
-    }
-
     // ---------------------------------------------------------------- chat
     function showEmptyState() {
       const box = el("div", "empty");
@@ -2593,8 +2303,6 @@
 
     $("refreshFilesBtn").addEventListener("click", () => attempt(loadFiles));
     $("compactBtn").addEventListener("click", () => attempt(removeOlderMessages));
-    $("loopRunBtn").addEventListener("click", () => runCodingLoopUI());
-    $("loopStopBtn").addEventListener("click", () => { if (loopAbort) loopAbort.abort(); });
     ["modeSelect", "qaToggle", "verifyToggle", "stepsToggle"].forEach(id => {
       const node = $(id);
       if (node) node.addEventListener("change", updateModeExplain);
@@ -2611,6 +2319,8 @@
       try { theme = localStorage.getItem("theme"); } catch (e) { /* storage blocked */ }
       if (theme === "light") applyTheme(true);
       if (window.matchMedia("(min-width: 1101px)").matches) $("app").classList.add("panel-open");
+      // Reopen the chat that was last in use, also after a restart.
+      try { state.sessionId = localStorage.getItem("latch_session") || ""; } catch (e) { /* storage blocked */ }
       attempt(loadSessions);
       loadStatus();
       // Skip polling while the tab is hidden; refresh as soon as it is shown again.
