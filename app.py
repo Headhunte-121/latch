@@ -10,6 +10,8 @@ Provides:
 import atexit
 import base64
 import binascii
+import hashlib
+import hmac
 import html
 import json
 import os
@@ -156,17 +158,20 @@ global_context_accountant = ContextAccountant(max_context_budget=model_client.nu
 # Host) and cross-site requests (foreign Origin).
 #
 # Each launch also makes a new access code. The link Latch prints carries it; opening
-# that link stores it in a cookie the page cannot read, and every request must carry it.
+# that link stores it in a cookie the page cannot read, and every request must carry it or the browser's pass (see below).
 # Another program on this computer can no longer use the API just by knowing the port.
 LAUNCH_TOKEN: Optional[str] = secrets.token_urlsafe(24)
 ACCESS_COOKIE = "latch_access"
+# A browser that opened the link once is remembered: it gets a pass signed with this install's own key, which works after a
+# restart too. Deleting the file secret_key next to the database makes every pass worthless.
+PASS_DAYS = 180
 LOCKED_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Latch</title>
 <style>body{font:16px system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 16px;
 background:#17181c;color:#e6e6e6}code{background:#2a2c33;padding:2px 5px;border-radius:4px}
 </style></head><body><h1>Latch</h1><p>Open Latch with the link shown in the window where it
 is running. It looks like <code>http://127.0.0.1:8080/?token=...</code></p>
-<p>A new link is made each time Latch starts.</p></body></html>"""
+<p>Open it once in this browser. After that the plain address works, also when Latch was started again.</p></body></html>"""
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
 ALLOWED_HOSTS.update(
     h.strip().lower() for h in os.environ.get("AGENT_ALLOWED_HOSTS", "").split(",") if h.strip()
@@ -189,6 +194,27 @@ def reject_foreign_requests():
     return check_access_code()
 
 
+def _sign(name: str) -> str:
+    return hmac.new(str(app.secret_key).encode(), f"browser pass {name}".encode(), hashlib.sha256).hexdigest()
+
+
+def _pass_cookie() -> str:
+    """Its name differs per install: cookies are shared by all ports of this computer."""
+    return "latch_pass_" + _sign("cookie name")[:8]
+
+
+def _new_pass() -> str:
+    name = f"{int(time.time())}.{secrets.token_urlsafe(12)}"
+    return f"{name}.{_sign(name)}"
+
+
+def _is_pass(value: Optional[str]) -> bool:
+    name, _, signed = (value or "").rpartition(".")
+    if not name or not secrets.compare_digest(signed.encode(), _sign(name).encode()):
+        return False
+    return time.time() - int(name.partition(".")[0]) < PASS_DAYS * 86400
+
+
 def _is_access_code(value: Optional[str]) -> bool:
     return bool(value) and secrets.compare_digest(value.encode(), LAUNCH_TOKEN.encode())
 
@@ -204,11 +230,18 @@ def check_access_code():
         response = redirect("/")
         response.set_cookie(ACCESS_COOKIE, LAUNCH_TOKEN, httponly=True, samesite="Strict",
                             path="/")
+        response.set_cookie(_pass_cookie(), _new_pass(), httponly=True, samesite="Strict", path="/", max_age=PASS_DAYS * 86400)
         return response
     if _is_access_code(request.cookies.get(ACCESS_COOKIE)) or _is_access_code(
-            request.headers.get("X-Latch-Token")):
+            request.headers.get("X-Latch-Token")) or _is_pass(request.cookies.get(_pass_cookie())):
         return None
-    if request.path == "/":
+    opens_page = request.method == "GET" and request.headers.get("Sec-Fetch-Mode") == "navigate"
+    if opens_page and request.headers.get("Sec-Fetch-Site") in ("cross-site", "none") and "again" not in request.args:
+        # Followed from another program or site, the browser holds its strict cookies back. Opened once more by this page it sends them.
+        there = html.escape(f"{request.path}?again")
+        return (f'<!doctype html><title>Latch</title><meta http-equiv="refresh" content="0;url={there}">', 401,
+                {"Content-Type": "text/html; charset=utf-8"})
+    if request.path == "/" or opens_page:
         page = LOCKED_PAGE.replace("127.0.0.1:8080", html.escape(request.host))
         return page, 401, {"Content-Type": "text/html; charset=utf-8"}
     return jsonify({"error": "Open Latch with the link shown in its window"}), 401
@@ -311,6 +344,15 @@ def index():
     )
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+def _register_tester() -> None:
+    from qa_bot.web import Runs, tester_pages
+    app.register_blueprint(tester_pages(Runs(lambda: Path(DB_PATH).parent / "site_tests", lambda: models_hub.client("main"),
+                                             lambda: models_hub.client("reviewer") or models_hub.client("main"), models_hub.local_client)))
+
+
+_register_tester()
 
 
 # ---------------------------------------------------------------------------
@@ -1527,15 +1569,7 @@ def leave_plan_mode(db, sid: str, ws: Optional[Path], mode: str):
 
 def title_new_chat(sid: str, prompt: str) -> None:
     """Name a chat after its first message, unless it already has its own name."""
-    db = SessionLocal()
-    try:
-        chat_session = db.query(SessionModel).filter(SessionModel.session_id == sid).first()
-        if chat_session and chat_session.name == f"Session {sid[:8]}":
-            words = " ".join(prompt.split())
-            chat_session.name = words if len(words) <= 48 else words[:47] + "…"
-            db.commit()
-    finally:
-        db.close()
+    _name_chat_after(sid, prompt)
 
 
 @app.route("/api/chat/stream", methods=["POST"])
@@ -1578,10 +1612,8 @@ def _loop_runs_dir() -> Path:
 
 
 def _write_json(path: Path, data) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, default=str), encoding="utf-8")
-    tmp.replace(path)
+    from core.saving import write_json
+    write_json(path, data)
 
 
 def _save_loop_state_locked(run_id: str = "") -> None:
@@ -1674,8 +1706,13 @@ def _run_summary(r: dict) -> dict:
 
 _loop_saved_at = 0.0
 _LOOP_SAVE_EVERY = 3.0  # seconds: a live run sends several events a second
-_LOOP_TEXT_LIMIT = 20_000
 _LOOP_DROPPABLE = ("model_chunk", "model_call_start", "rate_limit_wait")
+
+
+def _number_event(run: dict, ev: dict) -> dict:
+    """Each new or changed event gets the next number, so a page can ask only for what it has not seen."""
+    ev["n"] = run["n"] = run.get("n", len(run["events"])) + 1
+    return ev
 
 
 def _chunk_key(ev: dict) -> tuple:
@@ -1684,29 +1721,35 @@ def _chunk_key(ev: dict) -> tuple:
 
 def _record_loop_event(ev: dict, run_id: str) -> None:
     global _loop_saved_at
+    from core.agent.coding_loop.events import preview
     with _loop_lock:
         r = _loop_runs.get(run_id)
         if not r:
             return
         ev_type = ev.get("type")
         events = r["events"]
+        # A copy, and only what JSON can hold: one odd value in one event made the whole build unreadable for the page.
+        ev = json.loads(json.dumps(ev, default=lambda x: sorted(map(str, x)) if isinstance(x, (set, frozenset)) else str(x)))
+        ev = {"ts": time.time(), **ev}  # some events come without the time; the screen needs it on all
         if ev_type == "model_chunk":
             for prev in reversed(events):
                 if _chunk_key(prev) == _chunk_key(ev):
                     if prev.get("type") == "model_chunk" and prev.get("kind") == ev.get("kind"):
-                        prev["text"] = ((prev.get("text") or "") + (ev.get("text") or ""))[-_LOOP_TEXT_LIMIT:]
+                        prev["text"] = preview((prev.get("text") or "") + (ev.get("text") or ""))
+                        _number_event(r, prev)
                         return
                     if prev.get("type") != "model_chunk":
                         break
-            events.append(dict(ev))
+            # "whole": this is all of the live text so far, not one piece of it.
+            events.append(_number_event(r, {**ev, "whole": True}))
             return  # live text is only kept in memory
         if ev_type == "model_call":
             # The finished call holds the whole text, so the live pieces can go.
             events[:] = [e for e in events
                          if not (e.get("type") == "model_chunk" and _chunk_key(e) == _chunk_key(ev))]
-            ev = {**ev, "reply": str(ev.get("reply") or "")[-_LOOP_TEXT_LIMIT:],
-                  "thinking": str(ev.get("thinking") or "")[-_LOOP_TEXT_LIMIT:]}
-        events.append(ev)
+            ev = {**ev, "reply": preview(str(ev.get("reply") or "")),
+                  "thinking": preview(str(ev.get("thinking") or ""))}
+        events.append(_number_event(r, dict(ev)))
         if len(events) > _LOOP_MAX_EVENTS:
             spare = next((i for i, e in enumerate(events) if e.get("type") in _LOOP_DROPPABLE), None)
             if spare is not None:
@@ -1747,7 +1790,11 @@ def coding_loop_runs():
 
 @app.route("/api/coding_loop/status", methods=["GET"])
 def coding_loop_status():
-    """Return full state/events for one coding loop run (scoped by session_id when provided)."""
+    """
+    Return full state/events for one coding loop run (scoped by session_id when provided).
+    `after`: only the events numbered higher; a long run is megabytes and is asked for every few seconds.
+    """
+    after = request.args.get("after", 0, type=int) or 0
     req_id = str(request.args.get("run_id") or "").strip()
     sid = str(request.args.get("session_id") or "").strip()
     with _loop_lock:
@@ -1777,7 +1824,8 @@ def coding_loop_status():
                 "modular": r["modular"],
                 "started_at": r["started_at"],
                 "ended_at": r["ended_at"],
-                "events": list(r["events"]),
+                "events": [e for e in r["events"] if not after or e.get("n", 0) > after],
+                "n": r.get("n", 0),
                 "report": r["report"],
             }
     resp = jsonify(data)
@@ -1801,15 +1849,16 @@ def coding_loop_stop():
             ev_stop.set()
         r["status"] = "stopped"
         r["ended_at"] = time.time()
-        r["events"].append({
+        r["events"].append(_number_event(r, {
             "type": "run_end",
+            "ts": r["ended_at"],
             "passed": False,
             "seconds": round(max(0.0, time.time() - (r["started_at"] or time.time())), 2),
             "total_api_calls": sum(1 for e in r["events"] if e.get("type") == "model_call"),
             "counts": {},
             "test_defs": 0,
             "error": "Stopped by user.",
-        })
+        }))
         _save_loop_state_locked()
     return jsonify({"ok": True, "status": "stopped", "run_id": rid})
 
@@ -2006,6 +2055,7 @@ def autopilot_questions():
     from core.agent.coding_loop.planning_jobs import stoppable
     jobs = _planning()
     record, stop = jobs.begin(sid, "questions", _planning_about(data, idea, lang))
+    _name_chat_after(sid, idea)
     try:
         questions = ask_questions(stoppable(lambda: models_hub.client("main"), stop), idea, ws)
     except Stopped:
@@ -2026,11 +2076,18 @@ def autopilot_plan():
     data, idea, lang, sid, ws = req
     from core.agent.coding_loop.autopilot import make_plan
     from core.agent.coding_loop.modes import pick_mode
-    data["mode"] = pick_mode(str(data.get("mode") or "auto"), idea)
+    asked_mode = str(data.get("mode") or "auto")
+    data["mode"] = pick_mode(asked_mode, idea)
+    # One developer is the normal way. The whole team is for who asks for it, and for what one reply cannot hold.
+    data["one"] = asked_mode != "deep" and (data.get("previous") or {}).get("simple", True)
     if data.get("stream") and not data.get("previous"):
         return _stream_team_plan(data, idea, lang, ws, sid)
     try:
-        plan = make_plan(lambda: models_hub.client("main"), idea, ws, lang, data["mode"],
+        from core.agent.coding_loop.single import simple_plan
+        plan = data["one"] and simple_plan(
+            lambda: models_hub.client("main"), idea, ws, lang, answers=data.get("answers") or [],
+            previous=data.get("previous"), feedback=str(data.get("feedback") or "").strip())
+        plan = plan or make_plan(lambda: models_hub.client("main"), idea, ws, lang, data["mode"],
                          answers=data.get("answers") or [], previous=data.get("previous"),
                          feedback=str(data.get("feedback") or "").strip())
     except (ValueError, ModelError) as exc:
@@ -2087,6 +2144,21 @@ def autopilot_planning():
     return response
 
 
+_person_answers: dict = {}
+
+
+@app.route("/api/autopilot/answer", methods=["POST"])
+def autopilot_answer():
+    """The person's answer to a question the project lead stopped for."""
+    body = json_body()
+    waiting = _person_answers.get(get_current_session_id())
+    if not waiting or waiting["id"] != str(body.get("id")):
+        return jsonify({"error": "Nothing is waiting for that answer."}), 409
+    waiting["answer"] = str(body.get("answer") or "")[:4000]
+    waiting["event"].set()
+    return jsonify({"ok": True})
+
+
 @app.route("/api/autopilot/stop_planning", methods=["POST"])
 def autopilot_stop_planning():
     _planning().clear(get_current_session_id())
@@ -2096,23 +2168,42 @@ def autopilot_stop_planning():
 def _stream_team_plan(data: dict, idea: str, lang: str, ws: Path, sid: str):
     """Plan with the whole department, saying who is doing what as it goes."""
     from core.agent.coding_loop.autopilot import lessons_text
-    from core.agent.coding_loop.team import make_team_plan
+    from core.agent.coding_loop.single import simple_plan
+    from core.agent.company.meeting import make_company_plan
     from core.agent.coding_loop.planning_jobs import stoppable
     events: "queue.Queue" = queue.Queue()
     jobs = _planning()
     record, stop = jobs.begin(sid, "plan", _planning_about(data, idea, lang))
+    _name_chat_after(sid, idea)
 
     def heard(event):
         jobs.member(sid, record, event)
         events.put(event)
 
+    def ask_person(question, suggestion):
+        """Wait for the person; None when stopped, so the reading closest to their words is taken."""
+        ident = str(time.time_ns())
+        waiting = _person_answers[sid] = {"id": ident, "event": threading.Event(), "answer": None}
+        asked = {"type": "ask", "id": ident, "question": question, "suggestion": suggestion}
+        jobs.note(sid, record, question=asked)
+        events.put(asked)
+        while not waiting["event"].wait(1.0):
+            if stop.is_set():
+                return None
+        jobs.note(sid, record, question=None)
+        return waiting["answer"] or suggestion
+
     def job():
         try:
-            plan = make_team_plan(
+            plan = data["one"] and simple_plan(stoppable(lambda: models_hub.client("main"), stop), idea, ws, lang,
+                                               answers=data.get("answers") or [], on_team=heard)
+            plan = plan or make_company_plan(
                 stoppable(lambda: models_hub.client("main"), stop),
                 stoppable(lambda: models_hub.client("reviewer") or models_hub.client("main"), stop),
                 idea, ws, lang, answers=data.get("answers") or [], on_team=heard,
-                mode=data["mode"], web=web_access, lessons=lessons_text(_loop_state_file.parent / "lessons.json", ws.resolve()))
+                mode=data["mode"], web=web_access, lessons=lessons_text(_loop_state_file.parent / "lessons.json", ws.resolve()),
+                autonomous=bool(data.get("auto")), ask_person=ask_person,
+                records_folder=_loop_state_file.parent / "company" / str(record["id"]))
             jobs.finish(sid, record, plan=plan)
             events.put({"type": "plan", "plan": plan})
         except Exception as exc:
@@ -2144,22 +2235,65 @@ def autopilot_draft():
         response.headers["Cache-Control"] = "no-store"
         return response
     draft = json_body().get("draft")
-    if draft is not None and (not isinstance(draft, dict) or len(json.dumps(draft)) > 3_000_000):
+    if draft is not None and (not isinstance(draft, dict) or len(json.dumps(draft)) > 11_000_000):
         return jsonify({"error": "That draft cannot be saved."}), 400
     _set_draft(sid, draft)
     return jsonify({"ok": True})
 
 
-def _name_chat_after(session_id: str, idea: str) -> None:
-    """A chat still called "Session ..." takes the name of the task it is building."""
+NAME_CHATS = True  # tests switch the extra call off
+
+
+def _name_chat_after(session_id: str, idea: str, only_cut: str = "") -> None:
+    """
+    A chat without a name of its own is called after what is asked in it: its first words at once, and a moment
+    later a short name from a small call. A name the person gave is never touched.
+    `only_cut`: also replace this earlier automatic name.
+    """
+    from core.agent.naming import ask_name, quick_name
+
+    def put(name: str, instead_of) -> bool:
+        db = SessionLocal()
+        try:
+            chat = db.query(SessionModel).filter(SessionModel.session_id == session_id).first()
+            if not chat or not name or not instead_of(chat.name):
+                return False
+            chat.name = name[:128]
+            db.commit()
+            return True
+        finally:
+            db.close()
+
+    first = quick_name(idea)
+    if not put(first, lambda now: now == f"Session {session_id[:8]}" or (only_cut and now == only_cut)):
+        return
+
+    def better() -> None:
+        try:
+            client = models_hub.client("helper") or models_hub.client("main")
+            put(ask_name(client, idea), lambda now: now == first)
+        except Exception:
+            app.logger.debug("No name for the chat", exc_info=True)
+
+    if NAME_CHATS:
+        threading.Thread(target=better, daemon=True).start()
+
+
+def _name_old_chats() -> None:
+    """Chats from before names were made: those that built something get one too."""
+    with _loop_lock:
+        _ensure_loop_loaded_locked()
+        asked = {r.get("session_id"): str(r.get("feature") or "") for r in _loop_runs.values() if r.get("autopilot")}
     db = SessionLocal()
     try:
-        chat = db.query(SessionModel).filter(SessionModel.session_id == session_id).first()
-        if chat and chat.name.startswith("Session "):
-            chat.name = " ".join(idea.split())[:60]
-            db.commit()
+        chats = [(c.session_id, c.name) for c in db.query(SessionModel).all()]
     finally:
         db.close()
+    for sid, name in chats:
+        idea = asked.get(sid) or (_planning().get(sid) or {}).get("idea") or ""
+        cut = " ".join(idea.split())[:60]
+        if idea and (name == f"Session {sid[:8]}" or (name == cut and len(cut) > 40)):
+            _name_chat_after(sid, idea, only_cut=cut)
 
 
 def _autopilot_statuses() -> dict:
@@ -2179,10 +2313,13 @@ def autopilot_run():
         return error
     data, idea, lang, sid, ws = req
     from core.agent.coding_loop.autopilot import Autopilot, follow_up_plan, normalize_plan
+    from core.agent.coding_loop.single import OneDeveloper
+    from core.agent.company.build import Company
     from core.agent.coding_loop.hunt import plan_for_board, run_bug_hunt
     swarm = data.get("mode") in ("find", "fix")  # chosen by name: no plan to approve
     from core.agent.coding_loop.modes import pick_mode, run_until_done
     from core.agent.coding_loop.qa_dept import inspect
+    from core.agent.company.scout import scout
     mode = pick_mode(str(data.get("mode") or "auto"), idea)
     try:
         plan = plan_for_board(idea, data.get("mode") == "fix", ws, web_access is not None) if swarm else normalize_plan(data.get("plan"), ws, lang)
@@ -2219,7 +2356,7 @@ def autopilot_run():
         event_queue.put_nowait(ev)
 
     team = data.get("team")
-    if isinstance(team, dict) and team and len(json.dumps(team)) <= 3_000_000:
+    if isinstance(team, dict) and team and len(json.dumps(team)) <= 11_000_000:
         emit({"type": "meeting", "team": team})  # so the planning room is there after a reload
 
     def job():
@@ -2227,8 +2364,10 @@ def autopilot_run():
             main = lambda: models_hub.client("main")
             reviewer = lambda: models_hub.client("reviewer") or models_hub.client("main")
 
+            builder = Company if plan.get("company") else Autopilot
+
             def engine(carry):
-                return Autopilot(
+                return builder(
                     ws, lang, main, reviewer, on_event=emit, stop=stop_event, mode=mode, carry=carry,
                     supervise=mode != "quick",
                     max_workers=int(data.get("max_workers") or 6),
@@ -2237,18 +2376,40 @@ def autopilot_run():
                     lessons_file=_loop_state_file.parent / "lessons.json")
 
             def next_plan(done, report):
+                emit({"type": "stage", "id": "replan", "detail": "", "at": time.time(), "ts": time.time()})
                 emit({"type": "team", "id": "lead", "name": "Tech lead", "state": "running", "text": report})
-                return follow_up_plan(main, done, report, ws, lang)
+                return follow_up_plan(main, done, report, ws, lang, on_decided=lambda text, lines: emit({
+                    "type": "decided", "id": "replan", "title": "Next round", "text": text, "lines": lines,
+                    "at": time.time(), "ts": time.time()}))
 
             def qa(first):
                 if stop_event.is_set():
                     return [], []
+                emit({"type": "stage", "id": "inspect", "detail": "", "at": time.time(), "ts": time.time()})
                 budget = min(int((getattr(main(), "num_ctx", 0) or 32768) * 1.6), 160_000)
-                return inspect(reviewer, idea, ws, budget, emit, improvements=first and mode == "deep", mode=mode)
+                papers = plan.get("documents") or {}
+                about = "\n\n".join(f"{k}:\n{papers[k]}" for k in ("words", "brief", "decisions", "contract")
+                                     if papers.get(k)) or idea
+                before = papers.get("project", "")
+                before = "" if "(empty project)" in before else before
+                found = inspect(reviewer, about, ws, budget, emit, improvements=first and mode == "deep", mode=mode,
+                                who=(plan.get("company") or {}).get("inspectors"), before=before)
+                old = sum(i["kind"] == "earlier" for i in found[0])
+                emit({"type": "decided", "id": "inspect", "title": "Inspectors", "at": time.time(), "ts": time.time(),
+                      "text": f"{len(found[0]) - old or 'Nothing'} to fix" + (f", {old} already so before" if old else ""),
+                      "lines": [("already so before, left as it is" if i["kind"] == "earlier" else i["kind"]) + f": {i['what']}"
+                                for i in found[0]][:40]})
+                return found
 
-            if swarm:
+            if plan.get("simple") and not swarm:
+                emit({"type": "report", **OneDeveloper(
+                    ws, lang, main, reviewer, on_event=emit, stop=stop_event, mode="standard" if mode == "deep" else mode,
+                    backup_dir=_loop_state_file.parent / "loop_backups" / run_id).run(plan)})
+            elif swarm:
                 emit({"type": "report", **run_bug_hunt(
-                    mode == "fix", reviewer, lambda: engine(None), ws, lang, data.get("focus") or "", emit,
+                    mode == "fix", reviewer, lambda: engine(None), ws, lang,
+                    f"{data.get('focus') or ''}\n\nThe project as it is (read by a program):\n"
+                    f"{scout(ws, lang, run_tests=False)['record'][:6000]}", emit,
                     stop_event, web=web_access)})
             else:
                 emit({"type": "report", **run_until_done(engine, plan, mode, next_plan, stop_event, qa)})
@@ -2642,6 +2803,9 @@ if __name__ == "__main__":
 
     STATE_DIR = Path(__file__).parent / "state"
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    from core.saving import sweep
+    sweep(STATE_DIR)  # half-written files of a crash
+    threading.Timer(3, _name_old_chats).start()
     display_host = "127.0.0.1" if cli_args.host in ("0.0.0.0", "127.0.0.1") else cli_args.host
     if ":" in display_host:
         display_host = f"[{display_host}]"

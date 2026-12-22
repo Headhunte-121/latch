@@ -40,7 +40,7 @@ def test_the_page_explains_how_to_get_in(client):
 def test_the_link_lets_the_browser_in_and_leaves_the_address_bar(client):
     response = client.get(f"/?token={CODE}")
     assert response.status_code == 302 and response.headers["Location"] == "/"
-    cookie = response.headers["Set-Cookie"]
+    cookie = next(c for c in response.headers.getlist("Set-Cookie") if c.startswith("latch_access="))
     assert f"latch_access={CODE}" in cookie and "HttpOnly" in cookie and "SameSite=Strict" in cookie
     assert client.get("/").status_code == 200
     assert client.get("/api/sessions").status_code == 200  # the cookie goes along
@@ -49,9 +49,29 @@ def test_the_link_lets_the_browser_in_and_leaves_the_address_bar(client):
 def test_a_wrong_or_old_code_does_not(client, monkeypatch):
     assert client.get("/?token=guess").status_code == 403
     assert client.get("/api/sessions", headers={"X-Latch-Token": "guess"}).status_code == 401
-    client.get(f"/?token={CODE}")
+    client.set_cookie(app_module.ACCESS_COOKIE, CODE)
     monkeypatch.setattr(app_module, "LAUNCH_TOKEN", "after-a-restart")
     assert client.get("/api/sessions").status_code == 401
+
+
+def test_a_browser_that_opened_the_link_once_is_let_in_after_a_restart(client, monkeypatch):
+    response = client.get(f"/?token={CODE}")
+    cookie = next(c for c in response.headers.getlist("Set-Cookie") if c.startswith("latch_pass_"))
+    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and CODE not in cookie
+    monkeypatch.setattr(app_module, "LAUNCH_TOKEN", "after-a-restart")
+    assert client.get("/").status_code == 200 and client.get("/api/sessions").status_code == 200
+    assert client.get("/api/sessions", headers={"Host": "evil.example"}).status_code == 403
+
+
+def test_a_made_up_old_or_foreign_pass_is_worth_nothing(client, monkeypatch):
+    good, name = app_module._new_pass(), app_module._pass_cookie()
+    old = f"{int(app_module.time.time()) - (app_module.PASS_DAYS + 1) * 86400}.abc"
+    for bad in ("", "x", "1.2.3", good[:-1] + ("0" if good[-1] != "0" else "1"), "9" + good, f"{old}.{app_module._sign(old)}"):
+        assert not app_module._is_pass(bad)
+    assert app_module._is_pass(good)
+    monkeypatch.setattr(app_module.app, "secret_key", "of another install")
+    client.set_cookie(name, good)
+    assert not app_module._is_pass(good) and client.get("/api/sessions").status_code == 401
 
 
 def test_scripts_can_send_the_code_in_a_header(client):
@@ -109,3 +129,11 @@ def test_a_chat_saved_with_such_a_folder_has_none_now(client):
     db.close()
     info = client.get("/api/session/info", headers={"X-Latch-Token": CODE, "X-Session-ID": sid})
     assert info.get_json()["workspace"] is None
+
+
+def test_a_link_followed_from_elsewhere_is_opened_once_more_and_no_oftener(client):
+    from_elsewhere = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "cross-site"}
+    first = client.get("/tester", headers=from_elsewhere)
+    assert first.status_code == 401 and b"url=/tester?again" in first.data and b"<h1>" not in first.data
+    assert b"link shown in the window" in client.get("/tester?again", headers=from_elsewhere).data  # no pass: the lock page, no loop
+    assert client.get("/api/sessions", headers={"Sec-Fetch-Site": "cross-site"}).get_json()["error"]

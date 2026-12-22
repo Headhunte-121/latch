@@ -33,10 +33,13 @@ def no_access_code(request):
     """
     import app as app_module
     kept = app_module.LAUNCH_TOKEN
+    app_module.NAME_CHATS = False  # a scripted model has no line for it
     if not request.node.get_closest_marker("access_code"):
         app_module.LAUNCH_TOKEN = None
     yield
     app_module.LAUNCH_TOKEN = kept
+    from core.agent.coding_loop.transport import forget_gates
+    forget_gates()
 
 
 @pytest.fixture(autouse=True)

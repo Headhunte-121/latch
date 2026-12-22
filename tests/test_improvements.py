@@ -251,7 +251,7 @@ def test_a_chat_is_named_after_its_first_message(chat):
     chat.run("hi", prompt="Please explain   the parser module in some detail, thank you very much")
     chat.run("sure", prompt="second message")
     [mine] = [s for s in chat.get("/api/sessions")["sessions"] if s["session_id"] == chat.session_id]
-    assert mine["name"].startswith("Please explain the parser module") and len(mine["name"]) == 48
+    assert mine["name"].startswith("Please explain the parser module") and mine["name"].endswith("…") and len(mine["name"]) <= 48  # cut at a word
 
 
 def test_clearing_a_chat_drops_waiting_requests(chat, folder):

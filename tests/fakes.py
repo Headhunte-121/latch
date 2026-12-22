@@ -36,3 +36,12 @@ class FakeModel:
         else:
             final.update(step)
         yield final
+
+
+def a_testers_reply(user):
+    """A tester's reply for tests about something else: the task's files must exist."""
+    import re
+    path = re.search(r"^(?:Test file:|Your test file) (\S+)", user, re.MULTILINE).group(1)
+    files = re.findall(r"^### (\S+)", user, re.MULTILINE)
+    return (f"FILE: {path}\n```\nfrom pathlib import Path\n\n\ndef test_stays_the_files_are_there():\n"
+            f"    assert all(Path(f).is_file() for f in {files!r})\n```")

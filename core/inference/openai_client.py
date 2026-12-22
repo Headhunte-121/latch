@@ -40,6 +40,9 @@ class OpenAICompatibleClient:
         self.num_ctx = num_ctx
         self.temperature = temperature  # None leaves the provider's default
         self.timeout = timeout
+        self.no_thinking = False
+        self.thinking_budget: Optional[int] = None  # tokens; None leaves it to the model
+        self.max_tokens: Optional[int] = None  # of a reply; None leaves it to the service
         self.needs_key = needs_key
         self.rpm = max(0, int(rpm))
         self._limiter = limiter_for(f"{provider}:{self.base_url}", self.rpm) if self.rpm > 0 else None
@@ -80,6 +83,13 @@ class OpenAICompatibleClient:
             payload["tools"] = [self._tool(tool, names) for tool in tools]
         if self.temperature is not None:
             payload["temperature"] = self.temperature
+        if self.no_thinking and self.provider == "nvidia":
+            # Checked on the live service: reasoning_effort is ignored there, this is not.
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        elif self.thinking_budget and self.provider == "nvidia":
+            payload["reasoning_budget"] = self.thinking_budget
+        if self.max_tokens and self.provider == "nvidia":
+            payload["max_tokens"] = self.max_tokens
         if self.provider in ASK_FOR_USAGE:
             payload["stream_options"] = {"include_usage": True}
         yield from self._reply(self._open(headers, payload), names)
@@ -93,7 +103,7 @@ class OpenAICompatibleClient:
                                       self.timeout, self.label, self.api_key)
             except ModelError as exc:
                 # Some models refuse an optional setting: drop it and ask again.
-                refused = [key for key in ("temperature", "stream_options")
+                refused = [key for key in ("temperature", "stream_options", "chat_template_kwargs", "reasoning_budget")
                            if exc.status == 400 and key in payload and key in str(exc)]
                 if not refused:
                     raise

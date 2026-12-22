@@ -131,6 +131,10 @@ class ModelHub:
             choice["provider"], choice["model"], self.context_for(choice["provider"]),
             self._keys_path(), getattr(local, "temperature", 0.3))
 
+    def local_client(self):
+        """The model on this computer, whichever model does the main job."""
+        return self._local()
+
     # -- changes -------------------------------------------------------------
 
     def update(self, change: Dict[str, Any]) -> None:

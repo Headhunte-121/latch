@@ -186,8 +186,8 @@ Click **Autopilot** in the sidebar, say what you want in a few words, and pick a
 | Mode | What happens |
 |---|---|
 | Auto | Picks one of the modes below from your words |
-| Quick | One developer per task, no meeting, no QA rounds |
-| Standard | Questions, a planning meeting for larger jobs, then QA rounds |
+| Quick | One developer writes the change and its tests; what fails goes back. No questions, no independent check |
+| Standard | Questions, then the same as Quick, then someone else tries to prove mistakes with tests, which are fixed. The team plans it only when the job is too big for one reply |
 | Deep | The whole team every time, a README, and up to four QA rounds |
 | Find bugs | Hunters read every file and prove each bug; nothing is changed |
 | Fix bugs | Hunts, fixes, and hunts again until clean |

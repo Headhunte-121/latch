@@ -59,7 +59,7 @@ def test_a_cloud_model_needs_agreement_and_then_a_key(app):
     assert response.status_code == 200
     assert response.get_json()["roles"]["main"] == {"provider": "gemini", "model": "gemini-test"}
     main = app.hub.client("main")
-    assert (main.provider, main.model, main.num_ctx, main.ready) == ("gemini", "gemini-test", 32768, True)
+    assert (main.provider, main.model, main.num_ctx, main.ready) == ("gemini", "gemini-test", 1000000, True)
     assert main.temperature is None
     assert app.model.model == "small:4b"  # the local choice is untouched
 
@@ -74,7 +74,7 @@ def test_the_key_never_reaches_the_page_or_the_settings_file(app):
     assert app.provider("gemini")["has_key"] is True
     status = pages[1].get_json()
     assert (status["provider"], status["cloud"], status["ready"]) == ("gemini", True, True)
-    assert status["active_model"] == "gemini-test" and status["context_window"] == 32768
+    assert status["active_model"] == "gemini-test" and status["context_window"] == 1000000
 
 
 @pytest.mark.parametrize("text", [

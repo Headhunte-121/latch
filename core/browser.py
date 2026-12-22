@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import re
+import select
 import socket
 import subprocess
 import time
@@ -90,6 +91,9 @@ class BrowserError(Exception):
     pass
 
 
+LOOK_AGAIN = 5.0  # seconds
+
+
 class _Tab:
     """One connection to one tab, for one action."""
 
@@ -97,6 +101,8 @@ class _Tab:
         from websocket import create_connection  # only needed when the tools are used
         self.ws = create_connection(socket_url, timeout=30, suppress_origin=True)
         self.last = 0
+        self.hear = None    # gets every event of the browser, when somebody wants them
+        self.answer = None  # says how a dialog is answered; without it, it is dismissed
 
     def send(self, method: str, **params) -> Dict[str, Any]:
         self.last += 1
@@ -105,20 +111,33 @@ class _Tab:
         end = time.monotonic() + 30
         while time.monotonic() < end:
             message = json.loads(self.ws.recv())
+            if self.hear and "method" in message:
+                self.hear(message)
             if message.get("method") == "Page.javascriptDialogOpening":
-                # An open dialog stops the page. It is dismissed, never accepted.
+                # An open dialog stops the page. It is dismissed unless a test wants to answer it.
+                how = self.answer(message["params"]) if self.answer else {"accept": False}
                 self.last += 1
-                self.ws.send(json.dumps({"id": self.last, "method": "Page.handleJavaScriptDialog",
-                                         "params": {"accept": False}}))
+                self.ws.send(json.dumps({"id": self.last, "method": "Page.handleJavaScriptDialog", "params": how}))
             elif message.get("id") == wanted:
                 if "error" in message:
                     raise BrowserError(message["error"].get("message", "the browser refused"))
                 return message.get("result", {})
         raise BrowserError("the browser did not answer")
 
-    def run(self, script: str) -> Any:
+    def alive(self) -> bool:
+        """Whether the other end is still there: a closed tab ends its connection."""
+        try:
+            wire = self.ws.sock
+            if not self.ws.connected or not select.select([wire], [], [], 0)[0]:
+                return bool(self.ws.connected)
+            head = wire.recv(1, socket.MSG_PEEK)
+            return bool(head) and head[0] & 0x0F != 8  # nothing: hung up; 8: it says good-bye
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def run(self, script: str, **where) -> Any:
         result = self.send("Runtime.evaluate", expression=script, returnByValue=True,
-                           awaitPromise=True)
+                           awaitPromise=True, **where)
         if "exceptionDetails" in result:
             raise BrowserError("the page could not be read; try browser_read")
         return result.get("result", {}).get("value")
@@ -162,6 +181,7 @@ class Browser:
         self.tab_id: Optional[str] = None  # Latch's own tab; the user's are left alone
         self.views: Dict[str, str] = {}    # chat -> the page as last described
         self.device = "desktop"
+        self._looked = 0.0                 # when the browser was last asked for its tabs
         self._held = None                  # an open connection, which keeps a device emulated
 
     def available(self) -> bool:
@@ -199,8 +219,13 @@ class Browser:
             return next((t for t in json.load(response) if t.get("id") == self.tab_id), None)
 
     def _tab(self) -> _Tab:
+        # Asking the browser for its tabs opens a connection each time, and Windows has 16,000 for all programs, each of which
+        # rests for minutes afterwards. So the open connection is used as long as its tab lives.
+        if self._held and self._held[0] == (self.tab_id, self.device) and time.monotonic() - self._looked < LOOK_AGAIN and self._held[1].alive():
+            return self._held[1]
         try:
             found = self._own_tab()
+            self._looked = time.monotonic()
             if not found:
                 request = urllib.request.Request(self.address + "/json/new?about:blank",
                                                  method="PUT")
@@ -226,15 +251,16 @@ class Browser:
 
     def _emulate(self, tab) -> None:
         """Make the tab look like a phone or tablet. It lasts while the connection does."""
-        size = {"phone": (390, 844, 3), "tablet": (820, 1180, 2)}.get(self.device)
+        kind, _, turned = self.device.partition(" ")  # such as "phone" or "phone landscape"
+        size = {"phone": (390, 844), "tablet": (820, 1180)}.get(kind)
         if not size:
             tab.send("Emulation.clearDeviceMetricsOverride")
             return
-        width, height, scale = size
-        tab.send("Emulation.setDeviceMetricsOverride", width=width, height=height,
-                 deviceScaleFactor=1, mobile=True)
+        width, height = reversed(size) if turned else size
+        tab.send("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=True,
+                 screenOrientation={"type": "landscapePrimary", "angle": 90} if turned else {"type": "portraitPrimary", "angle": 0})
         tab.send("Emulation.setTouchEmulationEnabled", enabled=True)
-        agent = ("iPhone; CPU iPhone OS 18_0 like Mac OS X" if self.device == "phone"
+        agent = ("iPhone; CPU iPhone OS 18_0 like Mac OS X" if kind == "phone"
                  else "iPad; CPU OS 18_0 like Mac OS X")
         tab.send("Emulation.setUserAgentOverride", userAgent=(
             f"Mozilla/5.0 ({agent}) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 "

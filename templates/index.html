@@ -113,8 +113,17 @@
     .session.active { background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
     .session-row .session { width: 100%; }
     .session-tools { display: flex; justify-content: flex-end; gap: 2px; }
-    .session span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .session small { color: var(--muted); }
+    .session span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
+    .session.unnamed span { color: var(--muted); }
+    .session small { color: var(--muted); display: flex !important; align-items: center; gap: 6px; margin-top: 2px; font-size: 11.5px; }
+    .session small b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .session small i { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
+    .session small i.running { background: var(--accent); animation: sessionPulse 1s ease-in-out infinite; }
+    .session small i.passed { background: var(--ok); }
+    .session small i.failed, .session small i.error { background: var(--bad); }
+    @keyframes sessionPulse { 50% { opacity: .3; } }
+    #statusLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .side-foot .status { min-width: 0; }
     .side-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
     .status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); padding-left: 6px; min-width: 0; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
@@ -334,6 +343,7 @@
     <aside class="sidebar">
       <div class="brand">Latch</div>
       <button id="newSessionBtn" class="btn primary">New chat</button>
+      <a class="btn" href="/tester" style="text-align:center;text-decoration:none">Test a site</a>
       <div class="label">Chats</div>
       <nav id="sessionList" class="session-list"></nav>
       <div class="side-foot">
@@ -551,9 +561,14 @@
           // A chat that built something opens on its build; any other on the chat.
           if (window.LatchLoopEvents) window.LatchLoopEvents[s.autopilot ? "openMain" : "closeMain"]();
         }));
-        const about = [folder || s.workspace, s.autopilot && `Autopilot ${s.autopilot}`].filter(Boolean).join(" · ");
-        node.append(el("span", "", s.name), el("small", "", about));
-        node.lastChild.style.display = "block";
+        const unnamed = /^Session [0-9a-f]{8}$/.test(s.name);  // nothing has been asked in it yet
+        const how = { running: "building", passed: "done", failed: "not finished", stopped: "stopped", error: "went wrong" }[s.autopilot];
+        const small = el("small", "", "");
+        if (s.autopilot) small.append(el("i", s.autopilot, ""));
+        small.append(el("b", "", [folder || s.workspace, how].filter(Boolean).join(" · ")));
+        node.classList.toggle("unnamed", unnamed);
+        node.title = unnamed ? "New chat" : s.name;
+        node.append(el("span", "", unnamed ? "New chat" : s.name), small);
         const row = el("div", "session-row");
         row.append(node);
         if (s.session_id === state.sessionId) {
@@ -649,9 +664,9 @@
             : data.ready ? data.active_model : `${data.active_model} not installed`;
         } else {
           label.textContent = data.ready
-            ? `${data.active_model}${data.cloud ? " (cloud)" : ""}` : `${data.provider_label}: not set up`;
+            ? `${String(data.active_model).split("/").pop()}${data.cloud ? " · cloud" : ""}` : `${data.provider_label}: not set up`;
         }
-        label.title = data.cloud ? `Your code is sent to ${data.provider_label}` : "";
+        label.title = data.cloud ? `${data.active_model}. Your code is sent to ${data.provider_label}` : "";
       } catch (e) {
         dot.className = "dot bad";
         label.textContent = "App server unreachable";

@@ -43,3 +43,4 @@ evals/results/
 
 # third-party downloads
 vendor_mcp/node_modules/
+bench/results.jsonl
