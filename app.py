@@ -90,6 +90,7 @@ except (ImportError, ValueError):
     from core import devices as device_core
 
 app = Flask(__name__)
+app.config["TEMPLATES_AUTO_RELOAD"] = True  # a changed page shows after a reload; a restart would end a test that is running
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024  # the largest request: one image
 
 # MCP servers are defined only in this local file. They start on first use.
@@ -348,6 +349,8 @@ def index():
 
 def _register_tester() -> None:
     from qa_bot.web import Runs, tester_pages
+    from qa_bot.scripted_web import Runs as ScriptRuns, scripted_pages
+    app.register_blueprint(scripted_pages(ScriptRuns(lambda: Path(DB_PATH).parent / "script_tests")))
     app.register_blueprint(tester_pages(Runs(lambda: Path(DB_PATH).parent / "site_tests", lambda: models_hub.client("main"),
                                              lambda: models_hub.client("reviewer") or models_hub.client("main"), models_hub.local_client)))
 
