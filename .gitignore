@@ -25,19 +25,3 @@ Thumbs.db
 
 # Benchmark output
 evals/results/
-
-# Private working notes, not part of the project
-/docs/research/
-/docs/architectures/
-/docs/ARCHITECTURE.md
-/docs/AUDIT.md
-/docs/BLUEPRINT.md
-/docs/FINAL_ARCHITECTURE_DECISIONS.md
-/docs/PHASE_0_SPEC.md
-/docs/ROADMAP.md
-/docs/STATUS.md
-
-# Old prototypes the app does not use
-/main.py
-/example_tool.py
-

@@ -1,6 +1,6 @@
 from app import app
-from db import SessionLocal
-from models import ChatMessage
+from core.storage.db import SessionLocal
+from core.storage.models import ChatMessage
 
 
 def test_removal_note_comes_before_the_kept_messages():

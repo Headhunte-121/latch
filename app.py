@@ -41,52 +41,26 @@ from flask import (send_from_directory,
     stream_with_context,
 )
 
-# Robust imports supporting both direct execution and package imports
-try:
-    from .db import SessionLocal, engine, DB_PATH
-    from .models import (init_db, SessionModel, FileProposal, ChatMessage, McpCallModel,
-                         QueuedMessage, ImageAttachment)
-    from .tool_executor import (
-        MAX_LIST_FILES,
-        validate_workspace,
-        list_workspace_files,
-        read_workspace_file,
-        search_workspace_files,
-    )
-    from .config import HOST, PORT
-except ImportError:
-    from db import SessionLocal, engine, DB_PATH
-    from models import (init_db, SessionModel, FileProposal, ChatMessage, McpCallModel,
-                        QueuedMessage, ImageAttachment)
-    from tool_executor import (
-        MAX_LIST_FILES,
-        validate_workspace,
-        list_workspace_files,
-        read_workspace_file,
-        search_workspace_files,
-    )
-    from config import HOST, PORT
-
-try:
-    from .core.context.mcp import MCPRegistry
-    from .core.context.context_accounting import ContextAccountant
-    from .core.mcp import McpManager
-    from .core import agent as agent_core
-    from .core.inference import ModelError, ModelHub, OllamaClient, SettingsError
-    from .core.inference.providers import is_cloud, read_key_file
-    from .core import web as web_core
-    from .core import browser as browser_core
-    from .core import devices as device_core
-except (ImportError, ValueError):
-    from core.context.mcp import MCPRegistry
-    from core.context.context_accounting import ContextAccountant
-    from core.mcp import McpManager
-    from core import agent as agent_core
-    from core.inference import ModelError, ModelHub, OllamaClient, SettingsError
-    from core.inference.providers import is_cloud, read_key_file
-    from core import web as web_core
-    from core import browser as browser_core
-    from core import devices as device_core
+from config import HOST, PORT
+from core import agent as agent_core
+from core import browser as browser_core
+from core import devices as device_core
+from core import web as web_core
+from core.aci.sandbox import (
+    MAX_LIST_FILES,
+    list_workspace_files,
+    read_workspace_file,
+    search_workspace_files,
+    validate_workspace,
+)
+from core.context.context_accounting import ContextAccountant
+from core.context.mcp import MCPRegistry
+from core.inference import ModelError, ModelHub, OllamaClient, SettingsError
+from core.inference.providers import is_cloud, read_key_file
+from core.mcp import McpManager
+from core.storage.db import DB_PATH, SessionLocal, engine
+from core.storage.models import (ChatMessage, FileProposal, ImageAttachment, McpCallModel, QueuedMessage,
+                                 SessionModel, init_db)
 
 app = Flask(__name__)
 app.config["TEMPLATES_AUTO_RELOAD"] = True  # a changed page shows after a reload; a restart would end a test that is running

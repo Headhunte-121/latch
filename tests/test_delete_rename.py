@@ -15,7 +15,7 @@ from sqlalchemy import create_engine
 import app as app_module
 from core.agent.permissions import Permissions
 from core.storage.models import ChatMessage, FileProposal, init_db
-from db import SessionLocal
+from core.storage.db import SessionLocal
 from fakes import FakeModel
 
 MARKED = b"\xef\xbb\xbfx = 1\r\ny = 2\r\n"  # a byte order mark and Windows line endings

@@ -5,15 +5,13 @@ from pathlib import Path
 import pytest
 
 from app import app
-from tool_executor import (
+from core.aci.diff import generate_diff
+from core.aci.sandbox import (
     validate_workspace,
     resolve_safe_path,
     list_workspace_files,
     read_workspace_file,
     search_workspace_files,
-    generate_diff,
-    compute_content_hash,
-    apply_approved_file_write,
 )
 
 

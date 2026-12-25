@@ -93,4 +93,4 @@ def test_an_older_database_gains_the_new_column(tmp_path):
     with engine.connect() as conn:
         columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(file_proposals)")}
     engine.dispose()
-    assert {"existed", "task_step_id"} <= columns
+    assert {"existed", "action", "old_bytes"} <= columns

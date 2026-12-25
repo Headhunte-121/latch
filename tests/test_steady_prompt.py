@@ -1,9 +1,7 @@
 """
 The start of each request stays the same during a chat, so Ollama can reuse what it read.
 """
-import json
 import uuid
-from pathlib import Path
 
 import pytest
 

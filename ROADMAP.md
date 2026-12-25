@@ -51,7 +51,6 @@ Priorities may change. Items are listed roughly in the order they matter. There 
 
 ## 0.5: Longer tasks
 
-- [ ] Fix the task worker and connect it to the app
 - [ ] Resume tasks after approval and after restarts
 - [x] Run commands and tests, with approval and time limits
 - [x] Follow a running command's output, and stop it from the page

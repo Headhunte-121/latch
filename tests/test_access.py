@@ -88,7 +88,6 @@ def test_foreign_hosts_are_refused_before_the_code_is_looked_at(client):
 
 
 def test_each_start_makes_a_new_code():
-    import importlib
     import subprocess
     import sys
     codes = {subprocess.run([sys.executable, "-c", "import app; print(app.LAUNCH_TOKEN)"],
@@ -120,7 +119,7 @@ def test_an_ordinary_folder_inside_home_is_fine(client, tmp_path):
 
 def test_a_chat_saved_with_such_a_folder_has_none_now(client):
     from core.storage.models import SessionModel
-    from db import SessionLocal
+    from core.storage.db import SessionLocal
 
     sid = f"broad-{uuid.uuid4()}"
     db = SessionLocal()

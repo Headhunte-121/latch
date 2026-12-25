@@ -4,7 +4,6 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 import pytest
 
@@ -13,7 +12,7 @@ from core.agent import Agent
 from core.inference.base import prefer_ipv4
 from core.inference.ollama_client import OllamaClient
 from core.inference.providers import build_client
-from db import SessionLocal
+from core.storage.db import SessionLocal
 from fakes import FakeModel
 
 

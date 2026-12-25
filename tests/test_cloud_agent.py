@@ -12,7 +12,7 @@ import app as app_module
 from core.agent import Agent, session_rows
 from core.inference import providers
 from core.inference.base import ModelError
-from fake_provider import FakeProvider, failure, reply, sse, text_reply, tool_reply
+from fake_provider import FakeProvider, failure, text_reply, tool_reply
 from fakes import FakeModel
 
 SIGNATURE = {"google": {"thought_signature": "SIG=="}}

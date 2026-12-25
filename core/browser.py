@@ -6,7 +6,6 @@ Each action returns the page as text with numbered controls, and keeps a screens
 the model. Whether an action may run without asking is decided by the agent's permissions,
 not here.
 """
-import base64
 import json
 import os
 import re
@@ -42,8 +41,10 @@ _READ = """(() => {
     (['INPUT', 'TEXTAREA'].includes(e.tagName) ? e.placeholder || e.name || e.id
       : e.tagName.includes('SELECT') ? e.getAttribute('name') || e.id
       : e.innerText || e.title || e.value));
-  const found = document.querySelectorAll('a[href],button,input:not([type=hidden]),select,' +
-    'textarea,[role=button],[role=link],[role=tab],[role=checkbox],summary,label[for],[onclick],shop-select');
+  const usual = 'a[href],button,input:not([type=hidden]),select,' +
+    'textarea,[role=button],[role=link],[role=tab],[role=checkbox],summary,label[for],[onclick]';
+  // Shops draw choice lists of their own: <their-select>.
+  const found = [...document.querySelectorAll('*')].filter(e => e.matches(usual) || e.localName.endsWith('-select'));
   for (const e of found) {
     if (!e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     const r = e.getBoundingClientRect();

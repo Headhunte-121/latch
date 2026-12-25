@@ -2,9 +2,9 @@
 import uuid
 
 import app as app_module
-from db import SessionLocal
+from core.storage.db import SessionLocal
 from fakes import FakeModel
-from models import ChatMessage, McpCallModel, SessionModel
+from core.storage.models import ChatMessage, McpCallModel, SessionModel
 
 
 def make_chat(monkeypatch, tmp_path, *script):

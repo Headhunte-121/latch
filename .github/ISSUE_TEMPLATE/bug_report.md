@@ -15,6 +15,6 @@ labels: bug
 **Environment**
 - Windows or other system:
 - Python version:
-- Ollama model:
+- Model:
 
 Do not include secrets, private code or personal file paths. For security problems, see SECURITY.md.

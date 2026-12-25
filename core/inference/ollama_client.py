@@ -3,15 +3,9 @@ Ollama /api/chat client: streaming, native tool calling, explicit context size.
 """
 import json
 import os
-import re
 import urllib.error
 import urllib.request
 from typing import Any, Dict, Iterator, List, Optional
-
-try:
-    from config import SYSTEM_PROMPT
-except ImportError:
-    from ...config import SYSTEM_PROMPT
 
 from .base import STREAM_ERRORS, ModelError, prefer_ipv4
 
@@ -86,10 +80,6 @@ class OllamaClient:
         except Exception:
             return None
         return "vision" in abilities if isinstance(abilities, list) else None
-
-    def is_available(self) -> bool:
-        """Check if local Ollama daemon is reachable."""
-        return self.installed_models(timeout=3) is not None
 
     def stream_chat(self, messages: List[Dict[str, Any]],
                     tools: Optional[List[Dict[str, Any]]] = None) -> Iterator[Dict[str, Any]]:
@@ -196,21 +186,6 @@ class OllamaClient:
         except STREAM_ERRORS as exc:
             raise ModelError(f"The model connection failed: {exc}") from exc
 
-    def generate(self, user_prompt: str, system_prompt: Optional[str] = None) -> str:
-        """Single prompt, whole reply. Used by the task engine; errors come back as text."""
-        messages = [
-            {"role": "system", "content": system_prompt or SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ]
-        try:
-            for event in self.stream_chat(messages):
-                if event["type"] == "done":
-                    return event["content"]
-        except ModelError as exc:
-            return f"[Inference error: {exc}]"
-        return ""
-
-
 def _for_ollama(message: Dict[str, Any]) -> Dict[str, Any]:
     """Drop the ids and notes that only cloud providers use."""
     clean = {key: message[key] for key in ("role", "content", "tool_name") if key in message}
@@ -246,45 +221,3 @@ def _http_error_message(exc: urllib.error.HTTPError) -> str:
     except Exception:
         detail = None
     return f"Ollama error {exc.code}: {detail or exc.reason}"
-
-
-# Global singleton client
-_default_client = OllamaClient.from_env()
-
-
-def generate_response(user_prompt: str, system_prompt: Optional[str] = None) -> str:
-    """Wrapper function preserving legacy model_adapter interface."""
-    return _default_client.generate(user_prompt, system_prompt)
-
-
-def extract_json_payload(text: str) -> Optional[Dict[str, Any]]:
-    """Extract first valid JSON object from model output with balanced braces."""
-    if not text:
-        return None
-
-    # First check code blocks
-    code_block_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    if code_block_match:
-        try:
-            return json.loads(code_block_match.group(1))
-        except Exception:
-            pass
-
-    # Balanced brace scan
-    start_idx = text.find("{")
-    while start_idx != -1:
-        depth = 0
-        for i in range(start_idx, len(text)):
-            if text[i] == "{":
-                depth += 1
-            elif text[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    candidate = text[start_idx : i + 1]
-                    try:
-                        return json.loads(candidate)
-                    except Exception:
-                        break
-        start_idx = text.find("{", start_idx + 1)
-
-    return None

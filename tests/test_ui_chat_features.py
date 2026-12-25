@@ -1,7 +1,6 @@
 """
 Unit test verifying rich UI endpoint contracts and template assets.
 """
-import pytest
 from app import app
 
 

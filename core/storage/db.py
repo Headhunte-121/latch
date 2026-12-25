@@ -15,14 +15,3 @@ engine = create_engine(
     connect_args={"check_same_thread": False},
 )
 SessionLocal = scoped_session(sessionmaker(autocommit=False, autoflush=False, bind=engine))
-
-
-def get_db():
-    """Dependency helper to get a DB session.
-    Caller should close the session when done.
-    """
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()

@@ -79,7 +79,7 @@ ollama pull qwen3.5:4b
 python app.py
 ```
 
-Latch opens your browser with a link such as `http://127.0.0.1:8080/?token=...`. Choose a project folder and send a message. On Windows you can also start the app with `run.bat`.
+Latch opens your browser with a link such as `http://127.0.0.1:8080/?token=...`. Choose a project folder and send a message. On Windows you can also start the app with `run.bat`, which first reads settings for this computer from `state/local.cmd` if you create it.
 
 The link carries an access code made fresh at each start, so other programs on your computer cannot use Latch. If you close the tab, open the link printed in Latch's window again. `--no-browser` only prints it.
 
@@ -293,7 +293,6 @@ On a laptop battery, `LATCH_KEEP_ALIVE=30s` unloads the model soon after each re
 - **The access code is not a login.** It stops other programs from simply calling Latch, but a program running as you can still read your files, the window Latch prints the link in, or your browser. Do not expose Latch to a network.
 - **Secrets are recognized by file name.** A password written inside an ordinary file can still be read by the model.
 - **One `.gitignore`.** Only the file in the project's top folder is followed.
-- **Task engine not connected.** The background task code in `core/execution` is not used by the app.
 
 See the [roadmap](ROADMAP.md) for what comes next, and [SECURITY.md](SECURITY.md) for the security model.
 
@@ -307,10 +306,10 @@ core/aci/           File access, search, diffs, safety checks
 core/web/           Safe page reading and search
 core/mcp/           MCP protocol, client, server, manager
 core/inference/     Model clients and job roles
-core/context/       Token estimates and tool registry
+core/context/       Context use and tool registry
+core/devices/       The test browser and a connected iPad
 core/storage/       Database models
 static/vendor/      Display libraries for the page (see its README)
-core/execution/     Task engine (not yet connected)
 mcp_servers/        Example MCP server
 evals/              Coding tasks that measure success with a real model
 tests/              Test suite
@@ -318,7 +317,7 @@ tests/              Test suite
 
 ## Sister projects
 
-Two parts of Latch became projects of their own on 25 December 2026, each with the whole history: **Autopilot**, a team of AI roles that builds small projects, and the **QA bot**, which tests websites and confirms the bugs on a real iPad.
+Two parts of Latch became projects of their own on 25 December 2026, each with the history of its own parts: **Mason** (once Autopilot), a team of AI roles that builds small projects, and **Snag** (once the QA bot), which tests websites and confirms the bugs on a real iPad.
 
 ## Development
 
@@ -330,7 +329,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Tests use a temporary database. The one test that needs a real model is skipped when Ollama is not running. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Tests use a temporary database and need no model. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Benchmark
 

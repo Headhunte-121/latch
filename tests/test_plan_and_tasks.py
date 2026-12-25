@@ -11,7 +11,6 @@ import app as app_module
 from core.agent.loop import MAX_LIST_STEPS, MAX_STEPS
 from core.agent.tasks import MAX_TASKS, read_tasks
 from core.agent.tools import PLANNING
-from core.storage.db import SessionLocal
 from test_permissions import Chat, done, edit, folder, run  # noqa: F401  (folder is a fixture)
 
 PLAN = "1. Change alpha to beta in notes.txt.\n2. Run the check."

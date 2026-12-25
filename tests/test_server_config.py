@@ -1,8 +1,6 @@
-import os
 import subprocess
 import sys
 from pathlib import Path
-import pytest
 
 from config import HOST, PORT
 

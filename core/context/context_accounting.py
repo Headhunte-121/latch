@@ -4,7 +4,6 @@ Implements the exact multi-tier token accounting and configurable auto-compactio
 pioneered by Anthropic Claude Code & Claude Desktop.
 """
 from typing import Dict, Any, List, Optional
-import math
 from .mcp import MCPRegistry
 
 

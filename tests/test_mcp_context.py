@@ -4,7 +4,6 @@ Validates deferred tool loading, multi-tier context accounting, and auto-compact
 """
 from core.context.mcp import MCPRegistry, MCPServerConnector
 from core.context.context_accounting import ContextAccountant
-from core.context.compiler import ContextCompiler
 
 
 def sample_registry() -> MCPRegistry:
@@ -136,18 +135,6 @@ def test_autocompact_threshold_trigger():
         system_prompt="Rules",
     )
     assert off_stats["should_compact"] is False
-
-
-def test_context_compiler_with_mcp_registry():
-    """Verify ContextCompiler integrates MCP active tools into L1."""
-    compiler = ContextCompiler(max_tokens=4096, mcp_registry=sample_registry())
-
-    compiled = compiler.compile(goal="Review repository PRs", current_step=1)
-
-    assert "Available Active Tools:" in compiled.user_prompt
-    assert "read_file" in compiled.user_prompt
-    assert "sample__tool_0 [sample]" in compiled.user_prompt
-    assert "sample__tool_50" not in compiled.user_prompt
 
 
 def test_api_context_manifest_and_mcp_endpoints(tmp_path):
