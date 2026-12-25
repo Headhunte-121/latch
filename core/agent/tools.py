@@ -30,7 +30,6 @@ from core.mcp.server import check_arguments
 from core.storage.models import ChatMessage, FileProposal, McpCallModel
 from core.web import WEB_FETCH, WEB_SEARCH, WEB_TOOLS, Page, WebError, site_of
 from core import browser as browsing
-from core.agent import qa as testing
 
 from .commands import command_problem
 from .editing import EditError, added_placeholder, replace_block, syntax_problem
@@ -458,7 +457,6 @@ class ToolBox:
         self.may_start = may_start      # whether someone can run an allowed command
         self.web = web                  # None leaves the web tools out
         self.browser = browser          # None leaves the browser tools out
-        self.qa_hosts = None            # testing on its own: these sites need no approval
         self.worker = worker            # a model for reading jobs; None leaves ask_worker out
         self.request_names = names_in_message(request)  # from the user's latest message
         self.new_turn()
@@ -848,14 +846,8 @@ class ToolBox:
             ready = self.browser.prepare(name, arguments)
         except browsing.BrowserError as exc:
             return ToolOutcome(f"Error: {exc}", "error")
-        if self.qa_hosts is not None:
-            if not testing.on_site(ready["site"], self.qa_hosts):
-                return ToolOutcome(f"Error: that is not the site under test. Use browser_open with "
-                                   f"an address on {', '.join(self.qa_hosts)}.", "error")
-            allowed = True
-        else:
-            # Approving one action on a site covers the later ones on it, in this chat only.
-            allowed = not self.held and self._site_approved(ready["site"])
+        # Approving one action on a site covers the later ones on it, in this chat only.
+        allowed = not self.held and self._site_approved(ready["site"])
         record = McpCallModel(
             session_id=self.session_id, turn_id=self._turn_id,
             workspace=str(self.workspace) if self.workspace else None,

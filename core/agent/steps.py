@@ -156,12 +156,6 @@ def step_message(run: Dict[str, Any], browser_at: str = "") -> Dict[str, Any]:
         parts.append("Notes from the steps already done:\n" + "\n".join(notes[-NOTES_SHOWN:]))
     if browser_at:
         parts.append(f"The browser is at {browser_at}")
-    if run.get("qa"):
-        parts.append(f"Test case now ({current + 1} of {len(run['steps'])}): "
-                     f"{run['steps'][current]['title']}\nDo only this case, using the browser. "
-                     "Then reply starting with PASS, FAIL or BLOCKED, followed by what you did "
-                     "and saw, with the exact figures or messages. Do not ask questions.")
-        return {"role": "user", "content": "\n\n".join(parts)}
     parts.append(f"Your step now ({current + 1} of {len(run['steps'])}): "
                  f"{run['steps'][current]['title']}\nDo only this step, using the tools. When it "
                  "is done, reply in one or two sentences with the result, including any bug or "

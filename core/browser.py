@@ -11,13 +11,10 @@ import os
 import re
 import select
 import socket
-import subprocess
 import time
 import urllib.request
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
-
-from core.storage.db import DB_PATH
 
 OPEN, READ, CLICK, TYPE, SELECT, SCROLL = (
     "browser_open", "browser_read", "browser_click", "browser_type", "browser_select",
@@ -180,10 +177,8 @@ class Browser:
         self.address = f"http://127.0.0.1:{self.port}"
         self.screens: Dict[str, str] = {}  # chat -> its latest screenshot, base64
         self.tab_id: Optional[str] = None  # Latch's own tab; the user's are left alone
-        self.views: Dict[str, str] = {}    # chat -> the page as last described
-        self.device = "desktop"
         self._looked = 0.0                 # when the browser was last asked for its tabs
-        self._held = None                  # an open connection, which keeps a device emulated
+        self._held = None                  # the open connection to that tab, with its id
 
     def available(self) -> bool:
         try:
@@ -191,26 +186,6 @@ class Browser:
                 return True
         except OSError:
             return False
-
-    def start(self) -> bool:
-        """Open a test browser with its own profile, if none is listening."""
-        if self.available():
-            return True
-        places = [os.environ.get(name, "") for name in ("ProgramFiles(x86)", "ProgramFiles")]
-        program = next((path for place in places if place
-                        for path in (os.path.join(place, "Microsoft", "Edge", "Application", "msedge.exe"),
-                                     os.path.join(place, "Google", "Chrome", "Application", "chrome.exe"))
-                        if os.path.isfile(path)), None)
-        if not program:
-            return False
-        profile = DB_PATH.parent / "test-browser"
-        subprocess.Popen([program, f"--remote-debugging-port={self.port}",
-                          f"--user-data-dir={profile}", "--no-first-run", "about:blank"])
-        for _ in range(40):
-            if self.available():
-                return True
-            time.sleep(0.25)
-        return False
 
     def _own_tab(self) -> Optional[Dict[str, Any]]:
         """Latch's tab, if it is open."""
@@ -222,7 +197,7 @@ class Browser:
     def _tab(self) -> _Tab:
         # Asking the browser for its tabs opens a connection each time, and Windows has 16,000 for all programs, each of which
         # rests for minutes afterwards. So the open connection is used as long as its tab lives.
-        if self._held and self._held[0] == (self.tab_id, self.device) and time.monotonic() - self._looked < LOOK_AGAIN and self._held[1].alive():
+        if self._held and self._held[0] == self.tab_id and time.monotonic() - self._looked < LOOK_AGAIN and self._held[1].alive():
             return self._held[1]
         try:
             found = self._own_tab()
@@ -233,12 +208,11 @@ class Browser:
                 with urllib.request.urlopen(request, timeout=5) as response:
                     found = json.load(response)
                 self.tab_id = found["id"]
-            if self._held and self._held[0] == (found["id"], self.device):
+            if self._held and self._held[0] == found["id"]:
                 return self._held[1]
             self._drop()
             tab = _Tab(found["webSocketDebuggerUrl"])
-            self._emulate(tab)
-            self._held = ((found["id"], self.device), tab)
+            self._held = (found["id"], tab)
             return tab
         except (OSError, ValueError, KeyError) as exc:
             raise BrowserError(
@@ -249,23 +223,6 @@ class Browser:
         if self._held:
             self._held[1].close()
             self._held = None
-
-    def _emulate(self, tab) -> None:
-        """Make the tab look like a phone or tablet. It lasts while the connection does."""
-        kind, _, turned = self.device.partition(" ")  # such as "phone" or "phone landscape"
-        size = {"phone": (390, 844), "tablet": (820, 1180)}.get(kind)
-        if not size:
-            tab.send("Emulation.clearDeviceMetricsOverride")
-            return
-        width, height = reversed(size) if turned else size
-        tab.send("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=True,
-                 screenOrientation={"type": "landscapePrimary", "angle": 90} if turned else {"type": "portraitPrimary", "angle": 0})
-        tab.send("Emulation.setTouchEmulationEnabled", enabled=True)
-        agent = ("iPhone; CPU iPhone OS 18_0 like Mac OS X" if kind == "phone"
-                 else "iPad; CPU OS 18_0 like Mac OS X")
-        tab.send("Emulation.setUserAgentOverride", userAgent=(
-            f"Mozilla/5.0 ({agent}) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 "
-            "Mobile/15E148 Safari/604.1"))
 
     def current_url(self) -> str:
         try:
@@ -318,7 +275,7 @@ class Browser:
                 raise
             self._drop()
             raise BrowserError(f"the browser action failed ({type(exc).__name__}).") from exc
-        view = self.views[session_id] = describe(page, said)
+        view = describe(page, said)
         return view
 
     def _act(self, tab: _Tab, name: str, arguments: Dict[str, Any]) -> str:

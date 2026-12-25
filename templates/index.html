@@ -382,8 +382,6 @@
             <option value="ask" selected>Ask before changes</option>
             <option value="edits">Apply changes automatically</option>
           </select>
-          <label class="steps-switch" title="When your message includes a web address, Latch plans test cases, runs them on its own, and writes a QA report.">
-            <input id="qaToggle" type="checkbox" checked> QA test</label>
           <label class="steps-switch" title="After edits apply automatically, runs the project's tests and a reviewer pass, then fixes any failures.">
             <input id="verifyToggle" type="checkbox"> Check and fix</label>
           <label class="steps-switch" title="Splits long messages into small steps and runs each one with a fresh, compact context.">
@@ -2137,9 +2135,8 @@
       }
       state.sent.set(sid, addMessage("user", prompt, images.length ? { images } : null));
       dropFinishedTasks();
-      const qa = !customText && $("qaToggle").checked && /(https?:\/\/|www\.|localhost:)/i.test(prompt);
-      const steps = !qa && !customText && $("stepsToggle").checked;
-      runAgent({ prompt, images: images.map(image => image.id), ...(steps && { steps: true }), ...(qa && { qa: true }), ...(!customText && $("verifyToggle").checked && { verify: true }) }, images);
+      const steps = !customText && $("stepsToggle").checked;
+      runAgent({ prompt, images: images.map(image => image.id), ...(steps && { steps: true }), ...(!customText && $("verifyToggle").checked && { verify: true }) }, images);
     }
 
     async function clearChat() {
@@ -2292,7 +2289,6 @@
       if (mode === "plan") parts.push("Plan mode: reads files and replies with a plan without changing anything.");
       else if (mode === "edits") parts.push("Auto-edit: applies file edits directly (hidden files, scripts & commands still ask).");
       else parts.push("Ask mode: shows a diff and asks before every edit, command, or web request.");
-      if ($("qaToggle").checked) parts.push("QA test: auto-runs tests when a URL is included.");
       if ($("verifyToggle").checked) parts.push("Check and fix: runs tests + reviewer after auto-applied edits.");
       if ($("stepsToggle").checked) parts.push("Step by step: runs each step in a fresh context.");
       parts.push("Enter to send · Shift+Enter newline · @file to attach.");
@@ -2301,7 +2297,7 @@
 
     $("refreshFilesBtn").addEventListener("click", () => attempt(loadFiles));
     $("compactBtn").addEventListener("click", () => attempt(removeOlderMessages));
-    ["modeSelect", "qaToggle", "verifyToggle", "stepsToggle"].forEach(id => {
+    ["modeSelect", "verifyToggle", "stepsToggle"].forEach(id => {
       const node = $(id);
       if (node) node.addEventListener("change", updateModeExplain);
     });

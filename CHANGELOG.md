@@ -58,7 +58,7 @@
 - The benchmark never approves a web request
 - The model can ask to delete or rename a file, and both can be undone; deleting always asks
 - Files can be listed by name pattern, and searched by regular expression or within some files
-- QA testing on its own: plans test cases, runs them without approvals, re-checks failures and writes a report with screenshots\n- Step by step: a long job is planned as steps you can edit, and each runs with a fresh, small context
+- Step by step: a long job is planned as steps you can edit, and each runs with a fresh, small context
 - Browser tools: with a test browser on a debugging port, the agent opens pages, clicks, types and sees screenshots; it is told when it goes in circles
 - The task list note now names the next task
 - A reply pauses after 200 steps instead of stopping after 12, with a Continue button; `LATCH_MAX_STEPS` changes the number

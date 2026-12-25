@@ -16,7 +16,6 @@ import html
 import json
 import os
 import time
-import re
 import secrets
 import sys
 import subprocess
@@ -29,7 +28,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from sqlalchemy.exc import IntegrityError
-from flask import (send_from_directory,
+from flask import (
     Flask,
     Response,
     abort,
@@ -44,7 +43,6 @@ from flask import (send_from_directory,
 from config import HOST, PORT
 from core import agent as agent_core
 from core import browser as browser_core
-from core import devices as device_core
 from core import web as web_core
 from core.aci.sandbox import (
     MAX_LIST_FILES,
@@ -116,7 +114,7 @@ commands_enabled = switched_on("LATCH_COMMANDS")
 # It may ask to read web pages and, with a search key, to search. LATCH_WEB=off removes this.
 web_access = web_core.Web(keys=named_value) if switched_on("LATCH_WEB") else None
 # Used only while a browser with a debugging port is running on this computer.
-browser_access = device_core.Devices() if switched_on("LATCH_BROWSER") else None
+browser_access = browser_core.Browser() if switched_on("LATCH_BROWSER") else None
 
 MAX_REASON_CHARS = 2000  # what the user may say when rejecting a request
 MAX_QUEUED = 20          # messages that may wait while the agent works
@@ -1436,7 +1434,6 @@ def start_agent_turn():
     # "ask" or "edits": carry out the plan the chat ends with, in that mode.
     start_plan = data.get("start_plan")
     steps_first = data.get("steps") is True  # split the message into steps first
-    qa = data.get("qa") is True             # test a website on its own
     verify = data.get("verify") is True     # test, review and fix what gets changed
     run_plan = data.get("run_plan")          # the steps as the user left them
     if run_plan is not None:
@@ -1507,7 +1504,7 @@ def start_agent_turn():
         worker=models_hub.client("worker"))
     new_message = None if resume or carry_on or start_plan or run_plan else prompt
     return sid, agent.run(sid, ws, new_message, plan=plan, images=images,
-                          steps_first=steps_first, run_plan=run_plan, qa=qa,
+                          steps_first=steps_first, run_plan=run_plan,
                           verify=verify), release
 
 
@@ -1728,15 +1725,6 @@ def remove_queued_message(message_id: int):
 @app.errorhandler(413)
 def too_large(_error):
     return jsonify({"error": "That is too large to send"}), 413
-
-
-@app.route("/api/qa/<run_id>/<name>", methods=["GET"])
-def qa_file(run_id: str, name: str):
-    """A QA report or one of its screenshots."""
-    if not (re.fullmatch(r"[0-9a-f-]{10,40}", run_id) and re.fullmatch(r"report\.md|case-\d+\.jpg", name)):
-        return jsonify({"error": "Not found"}), 404
-    kind = "text/plain; charset=utf-8" if name.endswith(".md") else "image/jpeg"
-    return send_from_directory(DB_PATH.parent / "reports" / run_id, name, mimetype=kind)
 
 
 @app.route("/api/images", methods=["POST"])

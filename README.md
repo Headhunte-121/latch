@@ -14,6 +14,9 @@ Latch is a small web app that connects a model to one project folder. By default
 - **Hands off reading jobs.** The main model can ask a worker model, such as your local one, to search and summarize files. The worker can only read.
 - **Keeps going.** Short rate limits are waited out, and a fallback model takes over when the main one is unavailable.
 - **Second opinion.** Ask a reviewer model to check a change before you approve it.
+- **Checks its own work.** With [Check and fix](#check-and-fix), it runs the tests after its changes and mends what fails.
+- **Step by step.** A long job is split into steps you can edit, and each starts fresh. See [step by step](#step-by-step).
+- **Uses a browser.** It can click through a website in a test browser you start. See [using a browser](#using-a-browser).
 - **Agent loop.** The model searches, reads and edits in steps, using the model's native tool calling.
 - **Finds things.** Files by name pattern, and text as written or by regular expression.
 - **Deletes and renames** files, with your approval and **Undo**. See [files](#finding-and-changing-files).
@@ -87,7 +90,7 @@ The app opens without Ollama too. Until you choose a cloud model, you can browse
 
 ## Cloud models
 
-Latch can use Google Gemini, OpenAI, Anthropic, OpenRouter, Groq, Mistral, DeepSeek, or your own OpenAI-compatible server.
+Latch can use Google Gemini, OpenAI, Anthropic, OpenRouter, Groq, Mistral, DeepSeek, NVIDIA NIM, or your own OpenAI-compatible server.
 
 1. Get a key from the provider.
 2. Set it as an environment variable such as `GEMINI_API_KEY`, or add the line `GEMINI_API_KEY=your-key` to a file `state/.env` that you create.
@@ -125,6 +128,7 @@ You can keep typing while it works. Your message is read before the agent's next
 | `run_command` | Yes, unless you always allow that exact command |
 | `web_fetch` | Yes, unless you always allow that site |
 | `web_search` | Yes, unless you always allow searches |
+| Browser tools | Yes, once for each site in a chat |
 | MCP tool listed in `autoApprove` | No |
 | Any other MCP tool | Yes, unless you always allow it |
 
@@ -179,15 +183,14 @@ To set up search, add **one** of these lines to `state/.env` (or set it as an en
 - A page can contain text meant to steer the model. That is why a chat that has read the web asks before changing or running anything.
 - `LATCH_WEB=off` removes both tools.
 
-## QA testing on its own
+## Check and fix
 
-With **QA test** ticked (it is by default), a message containing a web address is run as a test, with nothing to approve:
+Tick **Check and fix** under the message box to have Latch check its own work. It needs **Apply changes automatically**. When the model says it is done, Latch runs the project's tests, and a second look by a model (the worker, if you chose one) compares the changes with what you asked. What fails goes back to be fixed, for up to 5 rounds. It stops earlier if a round changes nothing.
 
-```
-Test the cart on https://staging.example.com/cart
-```
+It finds the tests by itself: `pytest`, `npm test`, `cargo test` or `go test`.
 
-Latch writes the test cases (or uses yours, if you number them), runs each one, checks every failure a second time, and saves a report with a screenshot per case under `state/reports/`. It opens a test browser if none is running on the debugging port. During a test it has only the browser tools and stays on the site you named; on that site it can click, type and submit anything, so use staging sites and test accounts. Press **Stop** to end it.
+> [!WARNING]
+> The tests run without asking you, and the model may have just written them. Use this only for projects you trust.
 
 ## Step by step
 
@@ -243,6 +246,7 @@ Servers are defined in [`mcp_servers.json`](mcp_servers.json). One example ships
 | `LATCH_KEYS_FILE` | `state/.env` | File of `NAME=value` keys. If you move it, keep it outside your project folders |
 | `LATCH_CUSTOM_URL` | `http://localhost:1234/v1` | Address of your own server |
 | `LATCH_CUSTOM_KEY` | (none) | Key for your own server, if it needs one |
+| `LATCH_CUSTOM_RPM` | no limit | Most requests a minute to your own server |
 | `LATCH_TEMPERATURE` | `0.3` | For Ollama, Groq, Mistral and your own server. Lower is steadier |
 | `LATCH_THINK` | off | `on` lets the model reason first: slower, sometimes better |
 | `LATCH_MAX_STEPS` | `200` | Steps before a reply pauses, from 1 to 200 |
@@ -251,6 +255,8 @@ Servers are defined in [`mcp_servers.json`](mcp_servers.json). One example ships
 | `LATCH_COMMAND_TIMEOUT` | `120` | Seconds before a command is stopped |
 | `LATCH_WEB` | on | `off` stops the model from asking to read or search the web |
 | `LATCH_SEARCH` | first key found | `ollama`, `tavily` or `brave` |
+| `LATCH_BROWSER` | on | `off` removes the browser tools |
+| `LATCH_BROWSER_URL` | `http://127.0.0.1:9222` | Debugging address of the test browser, on this computer only |
 | `LATCH_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama address. `localhost` is read as `127.0.0.1`; for an Ollama that listens only on IPv6, write `http://[::1]:11434` |
 | `AGENT_HOST` | `127.0.0.1` | Address to listen on |
 | `AGENT_PORT` | `8080` | Port to listen on |
@@ -258,6 +264,8 @@ Servers are defined in [`mcp_servers.json`](mcp_servers.json). One example ships
 | `AGENT_MCP_CONFIG` | `mcp_servers.json` | MCP server list |
 | `AGENT_ALLOWED_HOSTS` | (none) | Extra host names to accept, comma separated |
 | `FLASK_SECRET_KEY` | generated in `state/` | Session cookie key |
+
+`--host`, `--port` and `--no-browser` can also be given when starting `app.py` or `run.bat`.
 
 On a laptop battery, `LATCH_KEEP_ALIVE=30s` unloads the model soon after each reply.
 
@@ -307,7 +315,7 @@ core/web/           Safe page reading and search
 core/mcp/           MCP protocol, client, server, manager
 core/inference/     Model clients and job roles
 core/context/       Context use and tool registry
-core/devices/       The test browser and a connected iPad
+core/browser.py     The test browser
 core/storage/       Database models
 static/vendor/      Display libraries for the page (see its README)
 mcp_servers/        Example MCP server

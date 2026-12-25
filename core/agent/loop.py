@@ -33,7 +33,6 @@ from .permissions import Permissions
 from core.browser import BROWSER_TOOLS, READ as BROWSER_READ, SCROLL as BROWSER_SCROLL, screen_message
 
 from .prompt import build_system_prompt, task_note, with_task_note
-from . import qa as testing
 from . import checking
 from . import steps as stepping
 from .summary import SUMMARY_TOKENS, summarize, with_notes
@@ -271,8 +270,7 @@ class Agent:
     def run(self, session_id: str, workspace: Optional[Path], prompt: Optional[str] = None,
             plan: Optional[str] = None,
             images: Optional[List[Dict[str, Any]]] = None, steps_first: bool = False,
-            run_plan: Optional[List[str]] = None,
-            qa: bool = False, verify: bool = False) -> Iterator[Dict[str, Any]]:
+            run_plan: Optional[List[str]] = None, verify: bool = False) -> Iterator[Dict[str, Any]]:
         """
         Handle a new user message, or start a plan the user approved, or else continue after
         approvals. The caller takes the chat out of plan mode before a plan is started.
@@ -297,10 +295,7 @@ class Agent:
                     row = self._save(db, session_id, "user", prompt, meta or None)
                 yield {"type": "user", "message": serialize_message(row)}
                 stepping.save(db, session_id, None)  # a new message ends any earlier run
-                if qa:
-                    if not (yield from self._start_qa(db, session_id, prompt, row.id)):
-                        return
-                elif steps_first:
+                if steps_first:
                     yield from self._plan_steps(db, session_id, prompt)
                     return
             elif run_plan is not None:
@@ -335,8 +330,6 @@ class Agent:
                         latest_request(session_rows(db, session_id)))
                 run = stepping.copy_running(db, session_id)
                 offered = specs
-                if run and run.get("qa") and self.browser:  # each case names its device
-                    self.browser.device = testing.device_of(run["steps"][run["current"]]["title"])
                 if run:
                     if (yield from self._watch_step(db, session_id, run, model, seen)):
                         return
@@ -445,13 +438,7 @@ class Agent:
                 if not calls and run:
                     screen = self.browser.screens.get(session_id) if self.browser else None
                     left = None
-                    acted = any(r.role == "tool" and r.id > run["after"]
-                                for r in session_rows(db, session_id))
-                    if run.get("qa") and not acted and run.get("checks", 0) < stepping.MAX_CHECKS:
-                        left = "You have not used the browser for this case. Look and try it first."
-                    elif run.get("qa"):
-                        left = None  # the judge below decides what the case showed
-                    elif screen and run.get("checks", 0) < stepping.MAX_CHECKS and any(
+                    if screen and run.get("checks", 0) < stepping.MAX_CHECKS and any(
                             r.role == "tool" and r.id > run["after"]
                             and (r.metadata_json or {}).get("tool_name") in BROWSER_TOOLS
                             for r in session_rows(db, session_id)):
@@ -468,8 +455,6 @@ class Agent:
                         yield {"type": "user", "queued": False, "message": serialize_message(row)}
                         continue
                     seen.clear()
-                    if run.get("qa"):
-                        yield from self._judge(session_id, run, model, content, screen)
                     if (yield from self._next_step(db, session_id, run, content, row.id)):
                         return
                     continue
@@ -611,64 +596,6 @@ class Agent:
         yield {"type": "user", "queued": False, "message": serialize_message(row)}
         return True
 
-    def _start_qa(self, db, session_id: str, request: str, after: int):
-        """Plan the test cases and set them running, with no approval in between."""
-        def stop(message):
-            self._save(db, session_id, "assistant", message, None)
-            return message
-
-        hosts = testing.hosts_of(request)
-        if not hosts:
-            yield {"type": "error", "message": stop("Give the web address to test.")}
-        elif self.browser is None or not (testing.devices_in(request) == ["ipad"]
-                                          or self.browser.available() or self.browser.start()):
-            yield {"type": "error", "message": stop("No test browser could be started.")}
-        else:
-            self.browser.device = "desktop"
-            yield {"type": "notice", "message": "Planning the test cases…"}
-            written, goal = stepping.written_steps(request)
-            try:
-                if not written:
-                    try:
-                        page = self.browser.run(session_id, "browser_open",
-                                                {"url": testing.addresses(request)[0]})
-                    except Exception as exc:  # planning can go on without the page
-                        page = f"It could not be opened: {exc}"
-                    written = testing.test_cases(self.model, request, page)
-            except ModelError as exc:
-                yield {"type": "error", "message": stop(str(exc))}
-            else:
-                # Each case sees the site's addresses and the general rules, not the other cases.
-                goal = goal if goal != "Follow the user's numbered steps." else request
-                devices = testing.devices_in(request)
-                if devices != ["desktop"]:
-                    written = [f"[{device}] {case}" for device in devices for case in written]
-                self.browser.device = devices[0]
-                run = stepping.new_run(goal, written)
-                run.update(phase="running", after=after, qa=True, hosts=hosts, id=testing.new_id())
-                stepping.save(db, session_id, run)
-                yield {"type": "tasks", "tasks": stepping.task_list(run)}
-                return True
-        yield {"type": "done", "reason": "error"}
-        return False
-
-    def _judge(self, session_id: str, run, model, report: str, screen):
-        """Keep a case's verdict and screenshot. A judge reads the page itself."""
-        step = run["steps"][run["current"]]
-        claimed = testing.verdict_of(report)
-        step["shot"] = testing.keep_screenshot(run["id"], run["current"] + 1, screen)
-        page = getattr(self.browser, "views", {}).get(session_id, "")
-        try:
-            verdict, why = testing.judge(model, step["title"], report, page, screen)
-        except ModelError as exc:
-            verdict, why = testing.UNCLEAR, f"The judge could not run: {exc}"
-        if verdict == testing.UNCLEAR:
-            verdict = claimed
-        elif claimed == testing.FAIL and verdict == testing.PASS:
-            verdict = testing.DOUBTFUL
-        step["verdict"], step["why"] = verdict, why
-        yield {"type": "notice", "message": f"Case {run['current'] + 1}: {verdict}. {why}"}
-
     def _plan_steps(self, db, session_id: str, request: str):
         """Have the model split the request, and show the steps for the user to check."""
         yield {"type": "notice", "message": "Planning the steps…"}
@@ -695,8 +622,7 @@ class Agent:
         stepping.save(db, session_id, run)
         yield {"type": "tasks", "tasks": stepping.task_list(run)}
         if last:
-            text = testing.write_report(run) if run.get("qa") else stepping.report(run)
-            row = self._save(db, session_id, "assistant", text, None)
+            row = self._save(db, session_id, "assistant", stepping.report(run), None)
             yield {"type": "assistant", "message": serialize_message(row)}
             yield {"type": "done", "reason": "complete"}
         return last
@@ -739,11 +665,6 @@ class Agent:
                           web=self.web, worker=self.worker, browser=self.browser,
                           cloud=cloud)
         specs = toolbox.specs()
-        run = stepping.copy_running(db, session_id)
-        if run and run.get("qa"):  # testing: only the browser, only the site named, no asking
-            toolbox.qa_hosts = run["hosts"]
-            specs = [s for s in specs if s["function"]["name"] in BROWSER_TOOLS]
-            return permissions, toolbox, specs, testing.SYSTEM
         system = build_system_prompt(workspace, commands=self.commands,
                                      applies_changes=permissions.applies_changes(),
                                      planning=permissions.planning(),

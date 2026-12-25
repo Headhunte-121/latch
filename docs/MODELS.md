@@ -52,6 +52,7 @@ Latch has no box for keys, never shows them and never writes them. Use either:
 | Groq | `GROQ_API_KEY` |
 | Mistral | `MISTRAL_API_KEY` |
 | DeepSeek | `DEEPSEEK_API_KEY` |
+| NVIDIA NIM | `NVIDIA_API_KEY` |
 | Your own server | `LATCH_CUSTOM_KEY` (optional), address in `LATCH_CUSTOM_URL` |
 
 ## Google Gemini
@@ -92,6 +93,7 @@ One agent reply can take up to 25 requests before it pauses, so a free daily all
 | [OpenRouter](https://openrouter.ai/docs/api-reference/limits) | Many models behind one key. `:free` models allow 20 requests a minute and 50 a day (1,000 a day after buying $10 of credit) |
 | [Groq](https://console.groq.com/docs/rate-limits) | Fast open models. The free tier allows about 30 requests and 8,000 tokens a minute, so Latch sends it 8k of context unless you choose more |
 | [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/) | `deepseek-flash`, `deepseek-v4-pro`. Limits are on simultaneous requests |
+| [NVIDIA NIM](https://build.nvidia.com) | `nvidia/nemotron-3.5-super-vl-120b-a12b`. The free developer tier allows about 40 requests a minute. Check NVIDIA's terms before sending private code |
 | Mistral | Pick from the list the app loads |
 | Your own server | LM Studio, llama.cpp, vLLM and similar. `https` is required for another machine |
 
