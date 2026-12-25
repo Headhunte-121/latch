@@ -41,6 +41,3 @@ evals/results/
 /main.py
 /example_tool.py
 
-# third-party downloads
-vendor_mcp/node_modules/
-bench/results.jsonl

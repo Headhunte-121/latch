@@ -38,8 +38,6 @@ def no_access_code(request):
         app_module.LAUNCH_TOKEN = None
     yield
     app_module.LAUNCH_TOKEN = kept
-    from core.agent.coding_loop.transport import forget_gates
-    forget_gates()
 
 
 @pytest.fixture(autouse=True)
@@ -79,19 +77,3 @@ def pytest_sessionfinish(session, exitstatus):
     if db_module:
         db_module.engine.dispose()  # release the SQLite file handle (needed on Windows)
     shutil.rmtree(_TEST_DB_DIR, ignore_errors=True)
-
-
-@pytest.fixture(autouse=True)
-def no_real_loop_history(tmp_path_factory):
-    """Tests never read or rewrite the saved runs of this computer."""
-    import app as app_module
-    kept = (app_module._loop_state_file, app_module._loop_legacy_file, app_module._loop_loaded,
-            dict(app_module._loop_runs))
-    folder = tmp_path_factory.mktemp("loop_state")
-    app_module._loop_state_file, app_module._loop_legacy_file = folder / "loop_runs.json", folder / "last.json"
-    app_module._loop_loaded = False
-    app_module._loop_runs.clear()
-    yield
-    app_module._loop_state_file, app_module._loop_legacy_file, app_module._loop_loaded = kept[:3]
-    app_module._loop_runs.clear()
-    app_module._loop_runs.update(kept[3])

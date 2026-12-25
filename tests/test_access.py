@@ -133,7 +133,7 @@ def test_a_chat_saved_with_such_a_folder_has_none_now(client):
 
 def test_a_link_followed_from_elsewhere_is_opened_once_more_and_no_oftener(client):
     from_elsewhere = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "cross-site"}
-    first = client.get("/tester", headers=from_elsewhere)
-    assert first.status_code == 401 and b"url=/tester?again" in first.data and b"<h1>" not in first.data
-    assert b"link shown in the window" in client.get("/tester?again", headers=from_elsewhere).data  # no pass: the lock page, no loop
+    first = client.get("/history", headers=from_elsewhere)
+    assert first.status_code == 401 and b"url=/history?again" in first.data and b"<h1>" not in first.data
+    assert b"link shown in the window" in client.get("/history?again", headers=from_elsewhere).data  # no pass: the lock page, no loop
     assert client.get("/api/sessions", headers={"Sec-Fetch-Site": "cross-site"}).get_json()["error"]

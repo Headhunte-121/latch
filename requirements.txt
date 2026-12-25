@@ -2,15 +2,3 @@ flask>=3.0,<4
 sqlalchemy>=2.0,<3
 truststore>=0.10,<1
 websocket-client>=1.6,<2
-# The QA bot: pictures, comparing them, reading downloaded PDFs, recording videos
-pillow>=10
-numpy>=1.26
-pypdf>=4
-imageio-ffmpeg>=0.5
-# Checkers Autopilot runs on the code it writes (skipped if missing)
-ruff>=0.17,<1
-bandit>=1.9,<2
-pyright>=1.1.400
-vulture>=2.16,<3
-pytest-cov>=7,<8
-hypothesis>=6.150,<7
