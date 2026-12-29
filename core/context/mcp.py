@@ -101,28 +101,6 @@ class MCPRegistry:
             is_deferred=is_deferred,
         )
 
-    def activate_tool(self, name: str) -> bool:
-        """Promote a tool from deferred to active."""
-        if name in self.system_tools:
-            self.system_tools[name].is_deferred = False
-            return True
-        for conn in self.connectors.values():
-            if name in conn.tools:
-                conn.tools[name].is_deferred = False
-                return True
-        return False
-
-    def defer_tool(self, name: str) -> bool:
-        """Demote a tool from active to deferred."""
-        if name in self.system_tools:
-            self.system_tools[name].is_deferred = True
-            return True
-        for conn in self.connectors.values():
-            if name in conn.tools:
-                conn.tools[name].is_deferred = True
-                return True
-        return False
-
     def get_active_system_tools(self) -> List[MCPTool]:
         return [t for t in self.system_tools.values() if not t.is_deferred]
 
@@ -156,30 +134,3 @@ class MCPRegistry:
                 else:
                     lines.append(f"  ({len(conn.tools)} tools available in deferred registry)")
         return "\n".join(lines)
-
-    def search_tools(self, query: str) -> List[Dict[str, Any]]:
-        """Search across all tools (active and deferred)."""
-        q = query.lower()
-        results = []
-        # Search system tools
-        for t in self.system_tools.values():
-            if q in t.name.lower() or q in t.description.lower():
-                results.append({
-                    "name": t.name,
-                    "server": "System",
-                    "description": t.description,
-                    "is_deferred": t.is_deferred,
-                    "tokens": t.estimated_tokens,
-                })
-        # Search MCP tools
-        for conn in self.connectors.values():
-            for t in conn.tools.values():
-                if q in t.name.lower() or q in t.description.lower():
-                    results.append({
-                        "name": t.name,
-                        "server": conn.name,
-                        "description": t.description,
-                        "is_deferred": t.is_deferred,
-                        "tokens": t.estimated_tokens,
-                    })
-        return results

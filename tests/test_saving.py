@@ -18,7 +18,7 @@ def test_a_file_that_is_busy_is_tried_again(tmp_path, monkeypatch):
 
     monkeypatch.setattr(saving.os, "replace", busy)
     monkeypatch.setattr(saving.time, "sleep", lambda s: None)
-    saving.write_json(tmp_path / "a" / "x.json", {"a": 1})
+    saving.write_text(tmp_path / "a" / "x.json", '{"a": 1}')
     assert (tmp_path / "a" / "x.json").read_text(encoding="utf-8") == '{"a": 1}' and len(tries) == 4
     monkeypatch.setattr(saving.os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError("in use")))
     with pytest.raises(OSError):

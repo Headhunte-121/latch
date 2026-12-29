@@ -32,24 +32,6 @@ def test_mcp_registry_deferred_tools_separation():
     assert registry.get_total_mcp_tools_count() == 123
 
 
-def test_mcp_tool_activation_and_deferral():
-    """Test dynamically activating a deferred tool and deferring an active tool."""
-    registry = sample_registry()
-    tool = registry.connectors["sample"].tools["sample__tool_10"]
-    assert tool.is_deferred is True
-    assert registry.activate_tool("sample__tool_10") is True
-    assert tool.is_deferred is False
-    assert registry.defer_tool("sample__tool_10") is True
-    assert tool.is_deferred is True
-    assert registry.activate_tool("missing") is False
-
-
-def test_mcp_tool_search():
-    """Verify searching across active and deferred tools."""
-    names = [r["name"] for r in sample_registry().search_tools("issue number 7")]
-    assert "sample__tool_7" in names
-
-
 def test_context_accounting_breakdown_matches_claude():
     """
     Verify ContextAccountant produces the exact accounting categories from Claude Code:
@@ -57,7 +39,7 @@ def test_context_accounting_breakdown_matches_claude():
     Since last update, Autocompact buffer, Free space, and deferred pools.
     """
     registry = sample_registry()
-    registry.defer_tool("search_code")
+    registry.system_tools["search_code"].is_deferred = True
     accountant = ContextAccountant(mcp_registry=registry, max_context_budget=8192)
 
     messages = [

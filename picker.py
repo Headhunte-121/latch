@@ -14,7 +14,7 @@ def pick_folder_gui(initial_dir=""):
         )
         root.destroy()
         return folder if folder else ""
-    except Exception as e:
+    except Exception:
         return ""
 
 if __name__ == "__main__":
