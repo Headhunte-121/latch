@@ -78,7 +78,7 @@
 - Local context sizes of 64k and 128k can be chosen
 - Every request needs an access code made at each start; Latch prints a link with it and opens the browser (`--no-browser` to only print it)
 - A whole drive, the home folder and system folders can no longer be chosen as project folders
-- The page's libraries come with Latch, so formatting works offline and nothing is loaded from a CDN
+- The page's libraries are downloaded once, at the first start, and checked; after that formatting works offline and the page loads nothing from a CDN
 - Fixed: with many tools in one step, results could be trimmed before the model saw them
 - Fixed: a connection cut part way through a local reply is reported as a model error
 - Fixed: approvals made while a reply was finishing, tool calls stuck after a crash, and requests left approvable after clearing a chat

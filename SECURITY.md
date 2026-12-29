@@ -18,7 +18,7 @@ Please do not post exploit details in a public issue. Open an issue titled "Secu
 - Pages are read only from public addresses on ports 80 and 443. Every address a name resolves to is checked, the connection goes to a checked address, certificates are verified, and a redirect to another site is not followed.
 - Once a chat has read from the web, it asks before every change, command and MCP tool that is not in `autoApprove`, whatever was allowed.
 - Uploads are accepted only if their bytes are a PNG, JPEG, GIF or WebP image, and are shown with a policy that runs nothing.
-- A script policy stops script injected into the page and blocks images from other sites. The page loads nothing from other sites: its libraries come with Latch, checked against jsDelivr's published SHA-256 when they were added.
+- A script policy stops script injected into the page and blocks images from other sites. The page loads nothing from other sites: its libraries are downloaded from jsDelivr by Latch at the first start, and a file whose SHA-256 is not the recorded one is refused.
 - MCP tools ask before running unless you list them in `autoApprove` or always allow them.
 - MCP servers come only from the local config file, and receive a limited set of environment variables.
 - The app listens on `127.0.0.1` by default and rejects other host names and cross-site requests.

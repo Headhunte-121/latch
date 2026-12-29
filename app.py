@@ -1934,6 +1934,10 @@ if __name__ == "__main__":
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     from core.saving import sweep
     sweep(STATE_DIR)  # half-written files of a crash
+    from core import libraries
+    if libraries.fetch():
+        print("Some display libraries could not be downloaded, so replies may show without formatting. "
+              "Latch tries again at the next start.")
     display_host = "127.0.0.1" if cli_args.host in ("0.0.0.0", "127.0.0.1") else cli_args.host
     if ":" in display_host:
         display_host = f"[{display_host}]"

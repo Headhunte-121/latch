@@ -1,6 +1,6 @@
 # Display libraries
 
-Copies of the libraries the page uses, so it works offline and loads nothing from other sites. Each file was downloaded from jsDelivr on 14 December 2026 and checked against the SHA-256 that jsDelivr publishes for it. They are unchanged.
+The libraries the page uses are not kept in git. `links.json` has the link and SHA-256 of each file, and Latch downloads the missing ones when it starts (`core/libraries.py`). After that the page works offline, and it loads nothing from other sites.
 
 | Folder | Library | Version | Source | License |
 |---|---|---|---|---|
@@ -9,4 +9,4 @@ Copies of the libraries the page uses, so it works offline and loads nothing fro
 | `marked/` | [marked](https://marked.js.org) (Markdown) | 11.1.1 | `npm/marked@11.1.1/` | MIT |
 | `dompurify/` | [DOMPurify](https://github.com/cure53/DOMPurify) (cleans HTML before it is shown) | 3.2.6 | `npm/dompurify@3.2.6/dist/` | Apache-2.0 or MPL-2.0 |
 
-Sources are relative to `https://cdn.jsdelivr.net/`. Each project's license text is in its repository, linked above. To update a library, replace its files with a newer release and update this table.
+Sources are relative to `https://cdn.jsdelivr.net/`. Each project's license text is in its repository, linked above. To update a library, change its links and checksums in `links.json`, delete its folder and update this table.

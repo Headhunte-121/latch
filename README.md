@@ -50,7 +50,7 @@ Latch is a small web app that connects a model to one project folder. By default
 | Python | 3.12 or newer |
 | Model | Ollama with `qwen3.5:4b`, or a [cloud provider](#cloud-models) key |
 | System | Developed and tested on Windows 11 |
-| Browser | Any current browser. Everything the page uses comes with Latch, so it works offline. |
+| Browser | Any current browser. The first start downloads the page's display libraries (0.8 MB); after that it works offline. |
 
 ## Quick start
 
@@ -317,7 +317,7 @@ core/inference/     Model clients and job roles
 core/context/       Context use and tool registry
 core/browser.py     The test browser
 core/storage/       Database models
-static/vendor/      Display libraries for the page (see its README)
+static/vendor/      Links to the page's display libraries, downloaded at the first start (see its README)
 mcp_servers/        Example MCP server
 evals/              Coding tasks that measure success with a real model
 tests/              Test suite

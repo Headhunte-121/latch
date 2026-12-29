@@ -25,3 +25,6 @@ Thumbs.db
 
 # Benchmark output
 evals/results/
+
+# Display libraries, downloaded at the first start (links in links.json)
+static/vendor/*/

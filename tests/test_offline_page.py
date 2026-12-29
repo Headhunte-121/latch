@@ -1,10 +1,11 @@
-"""The page loads everything from Latch itself, so it works offline."""
+"""The page loads everything from Latch itself, so it works offline after the first start."""
 import re
 from pathlib import Path
 
 import pytest
 
 import app as app_module
+from core import libraries
 
 ROOT = Path(app_module.__file__).parent
 
@@ -25,6 +26,7 @@ def test_the_policy_allows_only_latch_itself():
 
 
 def test_every_library_the_page_names_is_served():
+    assert libraries.fetch() == []
     html = page().get_data(as_text=True)
     used = set(re.findall(r"/static/vendor/[\w./-]+\.(?:js|css)", html))
     used |= {"/static/vendor/highlight/github.min.css"}  # the light theme, switched in by script
@@ -35,6 +37,7 @@ def test_every_library_the_page_names_is_served():
 
 
 def test_the_maths_fonts_are_there():
+    assert libraries.fetch() == []
     css = (ROOT / "static/vendor/katex/katex.min.css").read_text(encoding="utf-8")
     for name in set(re.findall(r"url\(fonts/([\w-]+\.woff2)\)", css)):
         assert (ROOT / "static/vendor/katex/fonts" / name).is_file(), name
